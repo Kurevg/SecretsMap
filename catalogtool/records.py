@@ -2,10 +2,11 @@
 YAML loading with duplicate key detection, BOM handling, date normalization.
 """
 import yaml
+import copy
 from typing import Any, Dict, List, Optional, Set
 from datetime import date
 
-from .model import normalize_date, DATE_PATTERN
+from .model import normalize_date, DATE_PATTERN, default_factor_for_auth_type
 from .store import StoreError
 
 
@@ -56,6 +57,31 @@ def load_yaml(content: str) -> Dict[str, Any]:
         raise
 
 
+def apply_defaults_on_read(record: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Apply default values for factor and role when reading a record.
+    - role defaults to 'main' if absent
+    - factor defaults to type table default (None for 'other')
+    Does not modify the original record; returns a new dict with defaults applied.
+    """
+    record = copy.deepcopy(record)
+    
+    # Apply defaults to auth_methods
+    for method in record.get("auth_methods", []):
+        if not isinstance(method, dict):
+            continue
+        # role defaults to 'main'
+        if "role" not in method:
+            method["role"] = "main"
+        # factor defaults to type table default (None for 'other')
+        if "factor" not in method:
+            method_type = method.get("type")
+            if method_type:
+                method["factor"] = default_factor_for_auth_type(method_type)
+    
+    return record
+
+
 def normalize_record_dates(record: Dict[str, Any]) -> Dict[str, Any]:
     """
     Normalize all date fields in a record to ISO format strings.
@@ -86,6 +112,7 @@ def load_record(catalog_dir, filename: str) -> Dict[str, Any]:
     """
     Load and parse a record file.
     Returns the parsed record dict WITHOUT normalizing dates (validation will check format).
+    Applies defaults for factor/role on read.
     Raises StoreError for file issues, DuplicateKeyError for duplicate keys,
     yaml.YAMLError for YAML parsing errors, ValueError for root not mapping.
     """
@@ -94,6 +121,8 @@ def load_record(catalog_dir, filename: str) -> Dict[str, Any]:
     record = load_yaml(content)
     if not isinstance(record, dict):
         raise ValueError("Root is not a mapping")
+    # Apply defaults for factor/role
+    record = apply_defaults_on_read(record)
     return record
 
 
@@ -115,13 +144,79 @@ def load_all_records(catalog_dir) -> List[Dict[str, Any]]:
     return records
 
 
+def order_record_for_write(record: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Reorder record fields for writing according to SPEC key order.
+    Top-level: schema_version, id, title, service, kind, status, criticality, created,
+               auth_methods, recovery, archive, notes
+    Methods: type, factor, role, storage, via, label, note, rotation_days, rotated
+    The removed fields (description, ext, required) are never emitted.
+    """
+    from .model import TOP_LEVEL_KEY_ORDER, METHOD_KEY_ORDER
+    
+    record = copy.deepcopy(record)
+    
+    # Fields removed in revision 2 are never written
+    for removed in ("description", "ext"):
+        record.pop(removed, None)
+    
+    # Reorder top-level keys
+    ordered = {}
+    for key in TOP_LEVEL_KEY_ORDER:
+        if key in record:
+            ordered[key] = record[key]
+    # Add any remaining keys (unknown fields are kept: they are reported as W01)
+    for key in record:
+        if key not in ordered:
+            ordered[key] = record[key]
+    
+    # Reorder auth_methods
+    if "auth_methods" in ordered and isinstance(ordered["auth_methods"], list):
+        new_auth_methods = []
+        for method in ordered["auth_methods"]:
+            if not isinstance(method, dict):
+                new_auth_methods.append(method)
+                continue
+            method.pop("required", None)
+            ordered_method = {}
+            for key in METHOD_KEY_ORDER:
+                if key in method:
+                    ordered_method[key] = method[key]
+            # Add any remaining keys
+            for key in method:
+                if key not in ordered_method:
+                    ordered_method[key] = method[key]
+            new_auth_methods.append(ordered_method)
+        ordered["auth_methods"] = new_auth_methods
+    
+    # Reorder recovery
+    if "recovery" in ordered and isinstance(ordered["recovery"], list):
+        new_recovery = []
+        for method in ordered["recovery"]:
+            if not isinstance(method, dict):
+                new_recovery.append(method)
+                continue
+            method.pop("required", None)
+            ordered_method = {}
+            for key in METHOD_KEY_ORDER:
+                if key in method:
+                    ordered_method[key] = method[key]
+            # Add any remaining keys
+            for key in method:
+                if key not in ordered_method:
+                    ordered_method[key] = method[key]
+            new_recovery.append(ordered_method)
+        ordered["recovery"] = new_recovery
+    
+    return ordered
+
+
 def assemble_record_for_write(record: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Prepare a record for writing by ensuring all dates are quoted strings.
-    The YAML dumper will handle quoting, but we ensure dates are strings.
+    Prepare a record for writing by ensuring all dates are quoted strings
+    and fields are in the correct order.
     """
     # Create a copy to avoid modifying the original
-    import copy
     record = copy.deepcopy(record)
     
     # Ensure dates are strings (they should already be normalized)
@@ -139,6 +234,13 @@ def assemble_record_for_write(record: Dict[str, Any]) -> Dict[str, Any]:
     for method in record.get("recovery", []):
         if "rotated" in method and not isinstance(method["rotated"], str):
             method["rotated"] = str(method["rotated"])
+    
+    # Apply key ordering
+    record = order_record_for_write(record)
+    
+    # Ensure recovery is present (empty list if absent)
+    if "recovery" not in record:
+        record["recovery"] = []
     
     return record
 

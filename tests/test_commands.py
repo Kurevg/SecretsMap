@@ -27,8 +27,7 @@ def create_valid_record(record_id: str = None, **overrides) -> dict:
         "created": "2024-03-01",
         "auth_methods": [{"type": "password", "storage": "vault3"}],
         "recovery": [],
-        "notes": "",
-        "ext": {}
+        "notes": ""
     }
     record.update(overrides)
     return record
@@ -110,7 +109,10 @@ class TestFindCommand(unittest.TestCase):
         code, output = self.capture_output(find_command, self.catalog_dir, via="a-a1b2")
         self.assertEqual(code, 0)
         self.assertIn("b-c3d4", output)
-        self.assertNotIn("a-a1b2", output)
+        # a-a1b2 appears only as the matched via value, not as a record line
+        record_lines = [ln for ln in output.strip().split("\n")[1:] if ln.strip()]
+        self.assertEqual(len(record_lines), 1)
+        self.assertTrue(record_lines[0].startswith("b-c3d4 |"))
 
     def test_find_by_storage(self):
         self.write_record(create_valid_record("a-a1b2", title="Alpha", auth_methods=[{"type": "password", "storage": "vault1"}]))
@@ -137,8 +139,8 @@ class TestFindCommand(unittest.TestCase):
         self.assertNotIn("b-c3d4", output)
 
     def test_find_by_text(self):
-        self.write_record(create_valid_record("a-a1b2", title="Alpha", description="Alpha description"))
-        self.write_record(create_valid_record("b-c3d4", title="Beta", description="Beta description"))
+        self.write_record(create_valid_record("a-a1b2", title="Alpha", notes="Alpha notes"))
+        self.write_record(create_valid_record("b-c3d4", title="Beta", notes="Beta notes"))
         code, output = self.capture_output(find_command, self.catalog_dir, text="alpha")
         self.assertEqual(code, 0)
         self.assertIn("a-a1b2", output)
@@ -153,6 +155,44 @@ class TestFindCommand(unittest.TestCase):
         self.assertIn("a-a1b2", output)
         self.assertNotIn("b-c3d4", output)
         self.assertNotIn("c-e5f6", output)
+
+    def test_find_method_filter_output_columns(self):
+        """With method-level filters: one line per matching method with SECTION and TYPE."""
+        self.write_record(create_valid_record("a-a1b2", title="Alpha", auth_methods=[
+            {"type": "sms", "label": "phone-main"},
+        ], recovery=[
+            {"type": "sms", "label": "phone-main"},
+        ]))
+        code, output = self.capture_output(find_command, self.catalog_dir, label="phone-main")
+        self.assertEqual(code, 0)
+        self.assertIn("ID | STATUS | CRITICALITY | TITLE | SECTION | TYPE", output)
+        self.assertIn("auth_methods", output)
+        self.assertIn("recovery", output)
+        # auth_methods line comes before recovery line
+        self.assertLess(output.index("auth_methods"), output.index("recovery"))
+
+    def test_find_method_filters_must_match_same_method(self):
+        """Method-level filters must all be satisfied by the SAME method."""
+        self.write_record(create_valid_record("a-a1b2", title="Alpha", auth_methods=[
+            {"type": "password", "storage": "vault1"},
+            {"type": "sms", "label": "pw-a"},
+        ]))
+        code, output = self.capture_output(find_command, self.catalog_dir, label="pw-a", storage="vault1")
+        self.assertEqual(code, 0)
+        self.assertIn("Ничего не найдено", output)
+
+    def test_find_no_method_filters_unchanged(self):
+        """Without method-level filters: one line per record with 4 columns."""
+        self.write_record(create_valid_record("a-a1b2", title="Alpha", auth_methods=[
+            {"type": "sms", "label": "phone-main"},
+            {"type": "sms", "label": "phone-second"},
+        ]))
+        code, output = self.capture_output(find_command, self.catalog_dir)
+        self.assertEqual(code, 0)
+        self.assertIn("ID | STATUS | CRITICALITY | TITLE\n", output)
+        lines = [ln for ln in output.strip().split("\n") if ln.strip()]
+        self.assertEqual(len(lines), 2)  # header + one record line
+        self.assertNotIn("SECTION", output)
 
 
 class TestChildrenCommand(unittest.TestCase):

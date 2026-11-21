@@ -11,6 +11,7 @@ from catalogtool.model import (
     VALID_STATUSES,
     VALID_CRITICALITIES,
     VALID_STORAGE,
+    VALID_FACTORS,
     VALID_ROLES,
     ID_ALPHABET,
     ID_SUFFIX_LENGTH,
@@ -23,6 +24,14 @@ from catalogtool.model import (
     AUTH_ONLY_FIELDS,
     TOP_LEVEL_FIELDS,
     REQUIRED_TOP_LEVEL,
+    TOP_LEVEL_KEY_ORDER,
+    METHOD_KEY_ORDER,
+    AUTH_TYPE_NUMBERS,
+    RECOVERY_TYPE_NUMBERS,
+    VAULT_NUMBERS,
+    CRITICALITY_NUMBERS,
+    FACTOR_NUMBERS,
+    ROLE_NUMBERS,
     normalize_date,
     parse_date_input,
     slugify,
@@ -30,7 +39,7 @@ from catalogtool.model import (
     generate_id,
     validate_id_format,
     default_storage_for_criticality,
-    default_role_for_auth_type,
+    default_factor_for_auth_type,
     required_binding_for_type,
     is_valid_method_type,
     method_has_storage,
@@ -38,8 +47,8 @@ from catalogtool.model import (
     validate_via_format,
     validate_label,
     validate_rotation_days,
+    validate_factor,
     validate_role,
-    validate_required,
 )
 
 
@@ -56,8 +65,11 @@ class TestConstants(unittest.TestCase):
     def test_valid_storage(self):
         self.assertEqual(VALID_STORAGE, {"vault1", "vault2", "vault3"})
 
+    def test_valid_factors(self):
+        self.assertEqual(VALID_FACTORS, {"first", "second"})
+    
     def test_valid_roles(self):
-        self.assertEqual(VALID_ROLES, {"first", "second"})
+        self.assertEqual(VALID_ROLES, {"main", "alternative"})
 
     def test_id_alphabet(self):
         # No i, l, o, 0, 1
@@ -108,17 +120,17 @@ class TestTypeTables(unittest.TestCase):
                          set(AUTH_METHOD_TYPES.keys()) | set(RECOVERY_METHOD_TYPES.keys()))
 
     def test_method_fields(self):
-        expected = {"type", "storage", "via", "label", "note",
-                    "rotation_days", "rotated", "role", "required"}
+        expected = {"type", "factor", "role", "storage", "via", "label", "note",
+                    "rotation_days", "rotated"}
         self.assertEqual(METHOD_FIELDS, expected)
 
     def test_auth_only_fields(self):
-        self.assertEqual(AUTH_ONLY_FIELDS, {"role", "required"})
+        self.assertEqual(AUTH_ONLY_FIELDS, {"factor", "role"})
 
     def test_top_level_fields(self):
         expected = {"schema_version", "id", "title", "service", "kind", "status",
-                    "criticality", "created", "description", "auth_methods", "recovery",
-                    "archive", "notes", "ext"}
+                    "criticality", "created", "auth_methods", "recovery",
+                    "archive", "notes"}
         self.assertEqual(TOP_LEVEL_FIELDS, expected)
 
     def test_required_top_level(self):
@@ -231,17 +243,17 @@ class TestDefaultStorage(unittest.TestCase):
         self.assertEqual(default_storage_for_criticality("unknown"), "vault3")  # fallback
 
 
-class TestDefaultRole(unittest.TestCase):
-    def test_default_role_for_auth_type(self):
-        self.assertEqual(default_role_for_auth_type("password"), "first")
-        self.assertEqual(default_role_for_auth_type("sso"), "first")
-        self.assertEqual(default_role_for_auth_type("passkey"), "first")
-        self.assertEqual(default_role_for_auth_type("totp"), "second")
-        self.assertEqual(default_role_for_auth_type("sms"), "second")
-        self.assertEqual(default_role_for_auth_type("code_delivery"), "second")
-        self.assertEqual(default_role_for_auth_type("hardware_key"), "second")
-        self.assertIsNone(default_role_for_auth_type("other"))
-        self.assertIsNone(default_role_for_auth_type("unknown"))
+class TestDefaultFactor(unittest.TestCase):
+    def test_default_factor_for_auth_type(self):
+        self.assertEqual(default_factor_for_auth_type("password"), "first")
+        self.assertEqual(default_factor_for_auth_type("sso"), "first")
+        self.assertEqual(default_factor_for_auth_type("passkey"), "first")
+        self.assertEqual(default_factor_for_auth_type("totp"), "second")
+        self.assertEqual(default_factor_for_auth_type("sms"), "second")
+        self.assertEqual(default_factor_for_auth_type("code_delivery"), "second")
+        self.assertEqual(default_factor_for_auth_type("hardware_key"), "second")
+        self.assertIsNone(default_factor_for_auth_type("other"))
+        self.assertIsNone(default_factor_for_auth_type("unknown"))
 
 
 class TestRequiredBinding(unittest.TestCase):
@@ -252,11 +264,12 @@ class TestRequiredBinding(unittest.TestCase):
         self.assertEqual(required_binding_for_type("totp", "auth_methods"), "storage")
         self.assertEqual(required_binding_for_type("sms", "auth_methods"), "label")
         self.assertEqual(required_binding_for_type("code_delivery", "auth_methods"), "via")
-        self.assertEqual(required_binding_for_type("hardware_key", "auth_methods"), "storage_or_label")
+        self.assertEqual(required_binding_for_type("hardware_key", "auth_methods"), "label")
         self.assertEqual(required_binding_for_type("other", "auth_methods"), "note")
 
     def test_required_binding_for_recovery_type(self):
         self.assertEqual(required_binding_for_type("account_recovery", "recovery"), "via")
+        self.assertEqual(required_binding_for_type("sms", "recovery"), "label")
         self.assertEqual(required_binding_for_type("recovery_codes", "recovery"), "storage")
         self.assertEqual(required_binding_for_type("other", "recovery"), "note")
 
@@ -283,7 +296,7 @@ class TestMethodValidation(unittest.TestCase):
         self.assertFalse(method_has_storage("other", "auth_methods"))
         self.assertFalse(method_has_storage("other", "recovery"))
         self.assertTrue(method_has_storage("passkey", "auth_methods"))
-        self.assertTrue(method_has_storage("hardware_key", "auth_methods"))
+        self.assertFalse(method_has_storage("hardware_key", "auth_methods"))
 
     def test_validate_storage(self):
         self.assertTrue(validate_storage("vault1"))
@@ -313,17 +326,18 @@ class TestMethodValidation(unittest.TestCase):
         self.assertFalse(validate_rotation_days(365.0))
 
     def test_validate_role(self):
-        self.assertTrue(validate_role("first"))
-        self.assertTrue(validate_role("second"))
+        self.assertTrue(validate_role("main"))
+        self.assertTrue(validate_role("alternative"))
+        self.assertFalse(validate_role("first"))
+        self.assertFalse(validate_role("second"))
         self.assertFalse(validate_role("third"))
         self.assertFalse(validate_role(""))
 
-    def test_validate_required(self):
-        self.assertTrue(validate_required(True))
-        self.assertTrue(validate_required(False))
-        self.assertFalse(validate_required("true"))
-        self.assertFalse(validate_required(1))
-        self.assertFalse(validate_required(None))
+    def test_validate_factor(self):
+        self.assertTrue(validate_factor("first"))
+        self.assertTrue(validate_factor("second"))
+        self.assertFalse(validate_factor("third"))
+        self.assertFalse(validate_factor(""))
 
 
 if __name__ == "__main__":

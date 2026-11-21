@@ -1,15 +1,18 @@
 """
-Dialog utilities: input wrappers, --method/--recovery parsing, sign-in method loop, recovery loop.
+Dialog utilities: input wrappers, --method/--recovery parsing, numbered menus,
+sign-in method loop, recovery loop.
 """
 import sys
 from typing import List, Dict, Any, Optional, Tuple, Callable
 from datetime import date
 
 from .model import (
-    AUTH_METHOD_TYPES, RECOVERY_METHOD_TYPES, VALID_STORAGE, VALID_ROLES,
-    required_binding_for_type, method_has_storage, default_role_for_auth_type,
+    AUTH_METHOD_TYPES, RECOVERY_METHOD_TYPES, VALID_STORAGE, VALID_FACTORS, VALID_ROLES,
+    AUTH_TYPE_NUMBERS, RECOVERY_TYPE_NUMBERS, VAULT_NUMBERS, CRITICALITY_NUMBERS,
+    FACTOR_NUMBERS, ROLE_NUMBERS,
+    required_binding_for_type, method_has_storage, default_factor_for_auth_type,
     validate_storage, validate_via_format, validate_label, validate_rotation_days,
-    validate_role, validate_required, parse_date_input, generate_id,
+    validate_factor, validate_role, parse_date_input, generate_id,
     default_storage_for_criticality, is_valid_method_type
 )
 from .store import get_existing_ids
@@ -83,9 +86,7 @@ def parse_method_spec(spec: str) -> Dict[str, Any]:
                     value = int(value)
                 except ValueError:
                     raise ValueError(f"rotation_days must be integer: {value}")
-            elif key == "required":
-                value = value.lower() in ("true", "yes", "1", "y")
-            elif key in ("role", "storage", "via", "label", "note"):
+            elif key in ("factor", "role", "storage", "via", "label", "note"):
                 pass  # Keep as string
             
             result[key] = value
@@ -139,6 +140,8 @@ def validate_method_input(method: Dict[str, Any], section: str, existing_ids: se
     if "storage" in method and method["storage"]:
         if not validate_storage(method["storage"]):
             errors.append(f"Недопустимое значение storage: {method['storage']}")
+        if method_type == "hardware_key":
+            errors.append("Поле storage недопустимо для hardware_key")
     
     if "via" in method and method["via"]:
         if not validate_via_format(method["via"]):
@@ -164,17 +167,17 @@ def validate_method_input(method: Dict[str, Any], section: str, existing_ids: se
         if not method_has_storage(method_type, section):
             errors.append("rotated допустим только для методов с storage")
     
+    if "factor" in method and method["factor"]:
+        if section != "auth_methods":
+            errors.append("factor допустим только в auth_methods")
+        elif not validate_factor(method["factor"]):
+            errors.append(f"Недопустимое значение factor: {method['factor']}")
+    
     if "role" in method and method["role"]:
         if section != "auth_methods":
             errors.append("role допустим только в auth_methods")
         elif not validate_role(method["role"]):
             errors.append(f"Недопустимое значение role: {method['role']}")
-    
-    if "required" in method:
-        if section != "auth_methods":
-            errors.append("required допустим только в auth_methods")
-        elif not validate_required(method["required"]):
-            errors.append("required должен быть булевым значением")
     
     return errors
 
@@ -208,13 +211,48 @@ def prompt_with_validation(
             print(f"Ошибка: {error}")
 
 
+def prompt_numbered_menu(
+    input_func: Callable[[str], str],
+    prompt: str,
+    choices: List[str],
+    default: Optional[str] = None,
+) -> str:
+    """
+    Generic numbered menu (C12).
+    Prints the numbered list, accepts only digits from the list.
+    A default is shown in brackets and accepted by an empty Enter.
+    Invalid input is rejected with a message and asked again.
+    """
+    while True:
+        print(prompt)
+        for i, choice in enumerate(choices, 1):
+            print(f"  {i}. {choice}")
+        
+        display_prompt = "Выбор"
+        if default:
+            display_prompt += f" [{default}]"
+        display_prompt += ": "
+        
+        value = input_func(display_prompt).strip()
+        
+        if not value and default is not None:
+            return default
+        
+        if value.isdigit():
+            idx = int(value) - 1
+            if 0 <= idx < len(choices):
+                return choices[idx]
+        
+        print(f"Ошибка: введите номер от 1 до {len(choices)}")
+
+
 def prompt_choice(
     input_func: Callable[[str], str],
     prompt: str,
     choices: List[str],
     default: Optional[str] = None,
 ) -> str:
-    """Prompt user to choose from a list of choices."""
+    """Prompt user to choose from a list of choices (number or exact name)."""
     while True:
         print(prompt)
         for i, choice in enumerate(choices, 1):
@@ -259,6 +297,50 @@ def confirm(input_func: Callable[[str], str], prompt: str, default: bool = True)
         print("Ошибка: введите y/n")
 
 
+def _effective_factor(method: Dict[str, Any]) -> Optional[str]:
+    """Effective factor of a method: explicit value or the type table default."""
+    if "factor" in method and method["factor"]:
+        return method["factor"]
+    return default_factor_for_auth_type(method.get("type", ""))
+
+
+def _effective_role(method: Dict[str, Any]) -> str:
+    """Effective role of a method: explicit value or the default 'main'."""
+    if "role" in method and method["role"]:
+        return method["role"]
+    return "main"
+
+
+def apply_factor_role_defaults(methods: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Apply factor/role defaults to a list of auth_methods (in command-line order).
+    - Omitted factor: type table default; for 'other': first if it is the first
+      method of the record, otherwise second.
+    - Omitted role: 'alternative' when an earlier method of the same record has
+      the same effective factor, otherwise 'main'.
+    Both fields are always written explicitly.
+    """
+    result = []
+    for index, method in enumerate(methods):
+        method = dict(method)
+        
+        # factor
+        if not method.get("factor"):
+            default = default_factor_for_auth_type(method.get("type", ""))
+            if default is None:
+                # 'other' (or unknown type): first if it is the first method, else second
+                default = "first" if index == 0 else "second"
+            method["factor"] = default
+        
+        # role
+        if not method.get("role"):
+            same_factor = any(_effective_factor(m) == method["factor"] for m in result)
+            method["role"] = "alternative" if same_factor else "main"
+        
+        result.append(method)
+    return result
+
+
 def run_signin_method_loop(
     input_func: Callable[[str], str],
     criticality: str,
@@ -267,110 +349,133 @@ def run_signin_method_loop(
 ) -> List[Dict[str, Any]]:
     """
     Run the sign-in method loop.
+    Per auth_methods item the order is: type -> factor -> role -> binding fields
+    -> rotation fields (only if the method has storage).
     Returns list of auth_methods.
     """
     methods = []
     
-    # Add predefined methods from --method
+    # Add predefined methods from --method (with factor/role defaults applied)
     if predefined_methods:
         for method in predefined_methods:
             errors = validate_method_input(method, "auth_methods", existing_ids)
             if errors:
                 raise DialogError(f"Неверный метод из --method: {', '.join(errors)}")
             methods.append(method)
-    
-    # Show available types
-    auth_types = list(AUTH_METHOD_TYPES.keys())
+        methods = apply_factor_role_defaults(methods)
     
     while True:
+        # Show the numbered list of auth_methods types
         print("\nДоступные типы методов входа:")
-        for t in auth_types:
+        for i, t in enumerate(AUTH_TYPE_NUMBERS, 1):
             info = AUTH_METHOD_TYPES[t]
             binding = info["required_binding"]
-            role = info["default_role"]
-            role_str = f" ({role} фактор)" if role else ""
-            print(f"  {t}{role_str} — требует: {binding}")
+            factor = info["default_factor"]
+            factor_str = f" ({factor} фактор)" if factor else ""
+            print(f"  {i}. {t}{factor_str} — требует: {binding}")
         
         print("  (пустой ввод — завершить)")
         
-        method_type = input_func("\nТип метода: ").strip()
-        if not method_type:
+        value = input_func("\nНомер типа метода: ").strip()
+        if not value:
             break
         
-        if not is_valid_method_type(method_type, "auth_methods"):
-            print(f"Ошибка: неизвестный тип метода: {method_type}")
+        if not value.isdigit():
+            print(f"Ошибка: введите номер от 1 до {len(AUTH_TYPE_NUMBERS)}")
             continue
+        
+        idx = int(value) - 1
+        if not (0 <= idx < len(AUTH_TYPE_NUMBERS)):
+            print(f"Ошибка: введите номер от 1 до {len(AUTH_TYPE_NUMBERS)}")
+            continue
+        
+        method_type = AUTH_TYPE_NUMBERS[idx]
+        info = AUTH_METHOD_TYPES[method_type]
+        required_binding = info["required_binding"]
         
         # Build method interactively
         method = {"type": method_type}
-        info = AUTH_METHOD_TYPES[method_type]
-        required_binding = info["required_binding"]
-        default_role = info["default_role"]
         
-        # Required binding
+        # factor (numbered, default from the type table)
+        default_factor = info["default_factor"]
+        if default_factor is None:
+            # 'other': first if the record has no earlier methods, otherwise second
+            default_factor = "first" if not methods else "second"
+        method["factor"] = prompt_numbered_menu(
+            input_func,
+            "Фактор аутентификации:",
+            FACTOR_NUMBERS,
+            default=default_factor,
+        )
+        
+        # role (numbered, default: alternative if an earlier method has the same factor)
+        same_factor = any(_effective_factor(m) == method["factor"] for m in methods)
+        default_role = "alternative" if same_factor else "main"
+        method["role"] = prompt_numbered_menu(
+            input_func,
+            "Роль метода:",
+            ROLE_NUMBERS,
+            default=default_role,
+        )
+        
+        # Binding fields
         if required_binding == "storage":
-            storage = prompt_with_validation(
+            method["storage"] = prompt_numbered_menu(
                 input_func,
-                f"Storage (vault1/vault2/vault3)",
-                lambda v: [] if validate_storage(v) else ["Недопустимый storage"],
-                default=default_storage_for_criticality(criticality)
+                "Хранилище (vault):",
+                VAULT_NUMBERS,
+                default=default_storage_for_criticality(criticality),
             )
-            method["storage"] = storage
         elif required_binding == "via":
-            via = prompt_with_validation(
+            method["via"] = prompt_with_validation(
                 input_func,
-                f"Via (ID записи)",
+                "Via (ID записи)",
                 lambda v: [] if validate_via_format(v) and v in existing_ids else ["Недопустимый ID или запись не существует"],
             )
-            method["via"] = via
         elif required_binding == "label":
-            label = prompt_with_validation(
+            method["label"] = prompt_with_validation(
                 input_func,
-                f"Label (идентификатор)",
+                "Label (идентификатор)",
                 lambda v: [] if validate_label(v) else ["Label не может быть пустым"],
             )
-            method["label"] = label
         elif required_binding == "storage_or_label":
-            # Ask which one
-            choice = prompt_choice(input_func, "Выберите binding:", ["storage", "label"])
-            if choice == "storage":
-                storage = prompt_with_validation(
+            # passkey: ask storage (Enter skips) and label (Enter skips);
+            # at least one of them must be given, otherwise ask again.
+            while True:
+                storage = prompt_numbered_menu_optional(
                     input_func,
-                    f"Storage (vault1/vault2/vault3)",
-                    lambda v: [] if validate_storage(v) else ["Недопустимый storage"],
-                    default=default_storage_for_criticality(criticality)
+                    "Хранилище (vault, пустой ввод — пропустить):",
+                    VAULT_NUMBERS,
                 )
-                method["storage"] = storage
-            else:
-                label = prompt_with_validation(
-                    input_func,
-                    f"Label (идентификатор)",
-                    lambda v: [] if validate_label(v) else ["Label не может быть пустым"],
-                )
-                method["label"] = label
+                label = input_func("Label (идентификатор, пустой ввод — пропустить): ").strip()
+                if storage:
+                    method["storage"] = storage
+                if label:
+                    method["label"] = label
+                if storage or label:
+                    break
+                print("Ошибка: нужен либо storage, либо label")
         elif required_binding == "note":
-            note = prompt_with_validation(
+            method["note"] = prompt_with_validation(
                 input_func,
-                f"Note (описание)",
+                "Note (описание)",
                 lambda v: [] if v else ["Note не может быть пустым"],
             )
-            method["note"] = note
         
-        # Optional fields for methods with storage
-        if method_has_storage(method_type, "auth_methods"):
-            # rotation_days
+        # Rotation fields: only for methods that have storage
+        if method.get("storage"):
             rot_days = input_func("Rotation days (пусто — не задано): ").strip()
             if rot_days:
                 try:
-                    method["rotation_days"] = int(rot_days)
-                    if method["rotation_days"] <= 0:
+                    value_days = int(rot_days)
+                    if value_days <= 0:
                         print("Ошибка: rotation_days должен быть положительным")
                         continue
+                    method["rotation_days"] = value_days
                 except ValueError:
                     print("Ошибка: rotation_days должен быть числом")
                     continue
             
-            # rotated
             rotated = input_func("Rotated date (YYYY-MM-DD или 'today', пусто — не задано): ").strip()
             if rotated:
                 try:
@@ -378,24 +483,6 @@ def run_signin_method_loop(
                 except ValueError as e:
                     print(f"Ошибка: {e}")
                     continue
-        
-        # role and required (optional, with defaults)
-        if default_role:
-            role_input = input_func(f"Role (first/second) [{default_role}]: ").strip()
-            if role_input:
-                if validate_role(role_input):
-                    method["role"] = role_input
-                else:
-                    print("Ошибка: role должен быть first или second")
-                    continue
-            else:
-                method["role"] = default_role
-        
-        required_input = input_func("Required (y/n) [n]: ").strip().lower()
-        if required_input in ("y", "yes", "да", "д"):
-            method["required"] = True
-        elif required_input:
-            method["required"] = False
         
         # Validate complete method
         errors = validate_method_input(method, "auth_methods", existing_ids)
@@ -410,6 +497,39 @@ def run_signin_method_loop(
     return methods
 
 
+def prompt_numbered_menu_optional(
+    input_func: Callable[[str], str],
+    prompt: str,
+    choices: List[str],
+    default: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Numbered menu where an empty Enter skips the question (returns None).
+    A default is shown in brackets; empty Enter skips the question entirely.
+    """
+    while True:
+        print(prompt)
+        for i, choice in enumerate(choices, 1):
+            print(f"  {i}. {choice}")
+        
+        display_prompt = "Выбор"
+        if default:
+            display_prompt += f" [{default}]"
+        display_prompt += ": "
+        
+        value = input_func(display_prompt).strip()
+        
+        if not value:
+            return None
+        
+        if value.isdigit():
+            idx = int(value) - 1
+            if 0 <= idx < len(choices):
+                return choices[idx]
+        
+        print(f"Ошибка: введите номер от 1 до {len(choices)}")
+
+
 def run_recovery_method_loop(
     input_func: Callable[[str], str],
     criticality: str,
@@ -418,6 +538,7 @@ def run_recovery_method_loop(
 ) -> List[Dict[str, Any]]:
     """
     Run the recovery method loop.
+    Numbered recovery types; no factor/role questions.
     Returns list of recovery methods.
     """
     methods = []
@@ -425,68 +546,78 @@ def run_recovery_method_loop(
     # Add predefined methods from --recovery
     if predefined_methods:
         for method in predefined_methods:
+            if "factor" in method or "role" in method:
+                raise DialogError("В --recovery недопустимы ключи factor и role")
             errors = validate_method_input(method, "recovery", existing_ids)
             if errors:
                 raise DialogError(f"Неверный метод из --recovery: {', '.join(errors)}")
             methods.append(method)
     
-    # Show available types
-    recovery_types = list(RECOVERY_METHOD_TYPES.keys())
-    
     while True:
         print("\nДоступные типы методов восстановления:")
-        for t in recovery_types:
+        for i, t in enumerate(RECOVERY_TYPE_NUMBERS, 1):
             info = RECOVERY_METHOD_TYPES[t]
             binding = info["required_binding"]
-            print(f"  {t} — требует: {binding}")
+            print(f"  {i}. {t} — требует: {binding}")
         
         print("  (пустой ввод — завершить)")
         
-        method_type = input_func("\nТип метода: ").strip()
-        if not method_type:
+        value = input_func("\nНомер типа метода: ").strip()
+        if not value:
             break
         
-        if not is_valid_method_type(method_type, "recovery"):
-            print(f"Ошибка: неизвестный тип метода: {method_type}")
+        if not value.isdigit():
+            print(f"Ошибка: введите номер от 1 до {len(RECOVERY_TYPE_NUMBERS)}")
             continue
+        
+        idx = int(value) - 1
+        if not (0 <= idx < len(RECOVERY_TYPE_NUMBERS)):
+            print(f"Ошибка: введите номер от 1 до {len(RECOVERY_TYPE_NUMBERS)}")
+            continue
+        
+        method_type = RECOVERY_TYPE_NUMBERS[idx]
+        required_binding = RECOVERY_METHOD_TYPES[method_type]["required_binding"]
         
         # Build method interactively
         method = {"type": method_type}
-        required_binding = RECOVERY_METHOD_TYPES[method_type]["required_binding"]
         
-        # Required binding
+        # Required binding (no factor/role questions in recovery)
         if required_binding == "storage":
-            storage = prompt_with_validation(
+            method["storage"] = prompt_numbered_menu(
                 input_func,
-                f"Storage (vault1/vault2/vault3)",
-                lambda v: [] if validate_storage(v) else ["Недопустимый storage"],
-                default=default_storage_for_criticality(criticality)
+                "Хранилище (vault):",
+                VAULT_NUMBERS,
+                default=default_storage_for_criticality(criticality),
             )
-            method["storage"] = storage
         elif required_binding == "via":
-            via = prompt_with_validation(
+            method["via"] = prompt_with_validation(
                 input_func,
-                f"Via (ID записи)",
+                "Via (ID записи)",
                 lambda v: [] if validate_via_format(v) and v in existing_ids else ["Недопустимый ID или запись не существует"],
             )
-            method["via"] = via
-        elif required_binding == "note":
-            note = prompt_with_validation(
+        elif required_binding == "label":
+            method["label"] = prompt_with_validation(
                 input_func,
-                f"Note (описание)",
+                "Label (идентификатор)",
+                lambda v: [] if validate_label(v) else ["Label не может быть пустым"],
+            )
+        elif required_binding == "note":
+            method["note"] = prompt_with_validation(
+                input_func,
+                "Note (описание)",
                 lambda v: [] if v else ["Note не может быть пустым"],
             )
-            method["note"] = note
         
         # Optional fields for methods with storage
-        if method_has_storage(method_type, "recovery"):
+        if method.get("storage"):
             rot_days = input_func("Rotation days (пусто — не задано): ").strip()
             if rot_days:
                 try:
-                    method["rotation_days"] = int(rot_days)
-                    if method["rotation_days"] <= 0:
+                    value_days = int(rot_days)
+                    if value_days <= 0:
                         print("Ошибка: rotation_days должен быть положительным")
                         continue
+                    method["rotation_days"] = value_days
                 except ValueError:
                     print("Ошибка: rotation_days должен быть числом")
                     continue
@@ -518,7 +649,6 @@ def build_record_from_dialog(
     title: Optional[str] = None,
     criticality: Optional[str] = None,
     kind: Optional[str] = None,
-    description: Optional[str] = None,
     method_specs: Optional[List[str]] = None,
     recovery_specs: Optional[List[str]] = None,
     no_input: bool = False,
@@ -543,6 +673,22 @@ def build_record_from_dialog(
         for spec in recovery_specs:
             predefined_recovery.append(parse_method_spec(spec))
     
+    # --recovery does not accept factor/role
+    for method in predefined_recovery:
+        if "factor" in method or "role" in method:
+            raise DialogError("В --recovery недопустимы ключи factor и role")
+    
+    # --method values are validated immediately (also in --no-input mode)
+    for method in predefined_methods:
+        errors = validate_method_input(method, "auth_methods", existing_ids)
+        if errors:
+            raise DialogError(f"Неверный метод из --method: {', '.join(errors)}")
+    
+    for method in predefined_recovery:
+        errors = validate_method_input(method, "recovery", existing_ids)
+        if errors:
+            raise DialogError(f"Неверный метод из --recovery: {', '.join(errors)}")
+    
     # Required: service
     if service is None:
         if no_input:
@@ -553,26 +699,24 @@ def build_record_from_dialog(
             lambda v: [] if v else ["Service обязателен"]
         )
     
-    # Optional: title
+    # Title (required under --no-input per SPEC 2.7)
     if title is None:
         if no_input:
+            raise DialogError("Title обязателен при --no-input")
+        title = input_func("Title (название записи, пусто — не задано): ").strip()
+        if not title:
             title = service
-        else:
-            title = input_func("Title (название записи, пусто — не задано): ").strip()
-            if not title:
-                title = service
     
-    # Optional: criticality
+    # Criticality (numbered, no default; required under --no-input)
     if criticality is None:
         if no_input:
-            criticality = "trivial"
-        else:
-            criticality = prompt_choice(
-                input_func,
-                "Criticality:",
-                ["critical", "useful", "trivial"],
-                default="trivial"
-            )
+            raise DialogError("Criticality обязательна при --no-input")
+        criticality = prompt_numbered_menu(
+            input_func,
+            "Критичность:",
+            CRITICALITY_NUMBERS,
+            default=None,
+        )
     
     # Optional: kind
     if kind is None:
@@ -581,16 +725,9 @@ def build_record_from_dialog(
         else:
             kind = input_func("Kind (тип сервиса, пусто — не задано): ").strip()
     
-    # Optional: description
-    if description is None:
-        if no_input:
-            description = ""
-        else:
-            description = input_func("Description (описание, пусто — не задано): ").strip()
-    
     # Sign-in method loop
     if no_input:
-        auth_methods = predefined_methods
+        auth_methods = apply_factor_role_defaults(predefined_methods)
     else:
         auth_methods = run_signin_method_loop(input_func, criticality, existing_ids, predefined_methods)
     
@@ -610,8 +747,6 @@ def build_record_from_dialog(
     print(f"Criticality: {criticality}")
     if kind:
         print(f"Kind: {kind}")
-    if description:
-        print(f"Description: {description}")
     print(f"Auth methods: {len(auth_methods)}")
     for m in auth_methods:
         print(f"  {m['type']}: {', '.join(f'{k}={v}' for k,v in m.items() if k != 'type')}")
@@ -640,11 +775,9 @@ def build_record_from_dialog(
         "status": "active",
         "criticality": criticality,
         "created": today,
-        "description": description,
         "auth_methods": auth_methods,
         "recovery": recovery,
-        "notes": "",
-        "ext": {}
+        "notes": ""
     }
     
     return record

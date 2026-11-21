@@ -55,7 +55,7 @@ def create_parser() -> argparse.ArgumentParser:
     find_parser.add_argument("--storage", choices=["vault1", "vault2", "vault3"])
     find_parser.add_argument("--kind", help="Тип сервиса (kind)")
     find_parser.add_argument("--service", help="Название сервиса (service)")
-    find_parser.add_argument("--text", help="Подстрока в полях (id, title, service, kind, description, notes)")
+    find_parser.add_argument("--text", help="Подстрока в полях (id, title, service, kind, notes)")
     
     # children
     children_parser = subparsers.add_parser("children", help="Показать записи, ссылающиеся на данную")
@@ -67,7 +67,6 @@ def create_parser() -> argparse.ArgumentParser:
     new_parser.add_argument("--title", help="Название записи")
     new_parser.add_argument("--criticality", choices=["critical", "useful", "trivial"])
     new_parser.add_argument("--kind", help="Тип сервиса")
-    new_parser.add_argument("--description", help="Описание")
     new_parser.add_argument("--method", action="append", help="Метод входа (формат: type:key=value,...)")
     new_parser.add_argument("--recovery", action="append", help="Метод восстановления (формат: type:key=value,...)")
     
@@ -136,7 +135,6 @@ def main() -> int:
                 title=args.title,
                 criticality=args.criticality,
                 kind=args.kind,
-                description=args.description,
                 method=args.method,
                 recovery=args.recovery,
                 no_input=args.no_input,

@@ -28,7 +28,9 @@ def find_command(
 ) -> int:
     """
     Find records matching filters (AND logic).
-    Output: table ID | STATUS | CRITICALITY | TITLE
+    Without method-level filters: table ID | STATUS | CRITICALITY | TITLE (one line per record).
+    With method-level filters: table ID | STATUS | CRITICALITY | TITLE | SECTION | TYPE
+    (one line per matching method), with the matched value appended.
     """
     records = {r["id"]: r for r in load_all_records(catalog_dir)}
     
@@ -49,10 +51,24 @@ def find_command(
         print("Ничего не найдено")
         return 0
     
-    # Print table header
-    print("ID | STATUS | CRITICALITY | TITLE")
+    has_method_filters = bool(method_type or label or via or storage)
+    
+    if not has_method_filters:
+        # Print table header
+        print("ID | STATUS | CRITICALITY | TITLE")
+        for r in results:
+            print(f"{r['id']} | {r['status']} | {r['criticality']} | {r['title']}")
+        return 0
+    
+    # Print table header with SECTION and TYPE
+    print("ID | STATUS | CRITICALITY | TITLE | SECTION | TYPE")
     for r in results:
-        print(f"{r['id']} | {r['status']} | {r['criticality']} | {r['title']}")
+        match = r.get("match_value", "")
+        line = (f"{r['id']} | {r['status']} | {r['criticality']} | {r['title']} | "
+                f"{r.get('section', '')} | {r.get('method_type', '')}")
+        if match:
+            line += f" | {match}"
+        print(line)
     
     return 0
 
@@ -96,7 +112,6 @@ def new_command(
     title: Optional[str] = None,
     criticality: Optional[str] = None,
     kind: Optional[str] = None,
-    description: Optional[str] = None,
     method: Optional[List[str]] = None,
     recovery: Optional[List[str]] = None,
     no_input: bool = False,
@@ -111,7 +126,6 @@ def new_command(
             title=title,
             criticality=criticality,
             kind=kind,
-            description=description,
             method_specs=method,
             recovery_specs=recovery,
             no_input=no_input,
@@ -220,15 +234,15 @@ def archive_command(
         "reason": reason
     }
     
-    # Append previous criticality if not trivial
+    # Append previous criticality if not trivial (literal Russian text per SPEC 2.7)
     if prev_criticality != "trivial":
-        record["archive"]["reason"] += f" (previous criticality: {prev_criticality})"
+        record["archive"]["reason"] += f" (прежняя критичность: {prev_criticality})"
     
     if neutralized:
-        # Move all storage to vault3
+        # Move all storage to vault3 (methods without storage are left untouched)
         for section in ["auth_methods", "recovery"]:
             for method in record.get(section, []):
-                if isinstance(method, dict) and "storage" in method:
+                if isinstance(method, dict) and method.get("storage"):
                     method["storage"] = "vault3"
         # Remove label from password
         for method in record.get("auth_methods", []):
@@ -333,14 +347,14 @@ def delete_command(
             print(f"  {ref['id']} | {ref['title']} | {ref['status']} | {ref['section']} | {ref['method_type']}", file=sys.stderr)
         return 1
     
-    # Show shared labels info
+    # Show shared labels info (by label value, per SPEC 2.7)
     shared = find_shared_labels(all_records, record_id)
     if shared:
-        print("Общие метки (type, label) с другими записями:")
-        for method_type, label, other_id in shared:
+        print("Общие метки с другими записями:")
+        for label, other_id, section, method_type, own_section, own_method_type in shared:
             other_record = all_records.get(other_id)
             other_title = other_record.get("title", "") if other_record else ""
-            print(f"  ({method_type}, {label}) — {other_id} ({other_title})")
+            print(f"  {label} — {other_id} ({other_title}), раздел: {section}, тип: {method_type}")
     
     # Reminder about vaults
     print("Напоминание: удалите секреты из хранилищ (vault1/vault2/vault3) вручную.")

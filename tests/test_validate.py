@@ -30,8 +30,7 @@ def create_valid_record(record_id: str = None, **overrides) -> dict:
             {"type": "password", "storage": "vault3"}
         ],
         "recovery": [],
-        "notes": "",
-        "ext": {}
+        "notes": ""
     }
     record.update(overrides)
     return record
@@ -302,7 +301,7 @@ class TestValidateRecord(unittest.TestCase):
         e10 = [m for m in messages if m.code == "E10" and "via" in m.message]
         self.assertEqual(len(e10), 1)
         
-        # hardware_key without storage or label
+        # hardware_key without label
         import shutil
         shutil.rmtree(self.catalog_dir)
         self.catalog_dir.mkdir()
@@ -310,7 +309,7 @@ class TestValidateRecord(unittest.TestCase):
         record["auth_methods"] = [{"type": "hardware_key"}]
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        e10 = [m for m in messages if m.code == "E10" and "storage или label" in m.message]
+        e10 = [m for m in messages if m.code == "E10" and "label" in m.message]
         self.assertEqual(len(e10), 1)
         
         # other without note
@@ -356,6 +355,50 @@ class TestValidateRecord(unittest.TestCase):
         messages, _ = validate_catalog(self.catalog_dir)
         e10 = [m for m in messages if m.code == "E10" and "note" in m.message]
         self.assertEqual(len(e10), 1)
+        
+        # recovery: sms without label
+        import shutil
+        shutil.rmtree(self.catalog_dir)
+        self.catalog_dir.mkdir()
+        record = create_valid_record()
+        record["recovery"] = [{"type": "sms"}]
+        self.write_record(record)
+        messages, _ = validate_catalog(self.catalog_dir)
+        e10 = [m for m in messages if m.code == "E10" and "label" in m.field]
+        self.assertEqual(len(e10), 1)
+        
+        # recovery: sms with label is valid
+        import shutil
+        shutil.rmtree(self.catalog_dir)
+        self.catalog_dir.mkdir()
+        record = create_valid_record()
+        record["recovery"] = [{"type": "sms", "label": "phone-main"}]
+        self.write_record(record)
+        messages, _ = validate_catalog(self.catalog_dir)
+        e10 = [m for m in messages if m.code == "E10"]
+        self.assertEqual(len(e10), 0)
+
+    def test_E14_storage_on_hardware_key(self):
+        """E14: storage is forbidden for hardware_key."""
+        record = create_valid_record()
+        record["auth_methods"] = [{"type": "hardware_key", "label": "yubikey-main", "storage": "vault1"}]
+        self.write_record(record)
+        messages, _ = validate_catalog(self.catalog_dir)
+        e14 = [m for m in messages if m.code == "E14" and "storage" in m.field]
+        self.assertEqual(len(e14), 1)
+
+    def test_E14_factor_role_valid_in_auth_methods(self):
+        """factor/role with valid values in auth_methods give no message."""
+        record = create_valid_record()
+        record["auth_methods"] = [
+            {"type": "password", "factor": "first", "role": "main", "storage": "vault3"},
+            {"type": "sso", "factor": "first", "role": "alternative", "via": "other-c3d4"},
+            {"type": "totp", "factor": "second", "role": "main", "storage": "vault3"},
+        ]
+        self.write_record(record)
+        messages, _ = validate_catalog(self.catalog_dir)
+        e14 = [m for m in messages if m.code == "E14"]
+        self.assertEqual(len(e14), 0)
 
     def test_E11_invalid_values(self):
         """E11: Invalid value: storage, via, label."""
@@ -485,15 +528,15 @@ class TestValidateRecord(unittest.TestCase):
         e14 = [m for m in messages if m.code == "E14" and "role" in m.field and "auth_methods" in m.message]
         self.assertEqual(len(e14), 1)
         
-        # required in recovery
+        # factor in recovery
         import shutil
         shutil.rmtree(self.catalog_dir)
         self.catalog_dir.mkdir()
         record = create_valid_record()
-        record["recovery"] = [{"type": "recovery_codes", "storage": "vault3", "required": True}]
+        record["recovery"] = [{"type": "recovery_codes", "storage": "vault3", "factor": "first"}]
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        e14 = [m for m in messages if m.code == "E14" and "required" in m.field and "auth_methods" in m.message]
+        e14 = [m for m in messages if m.code == "E14" and "factor" in m.field and "auth_methods" in m.message]
         self.assertEqual(len(e14), 1)
         
         # invalid role value
@@ -507,15 +550,15 @@ class TestValidateRecord(unittest.TestCase):
         e14 = [m for m in messages if m.code == "E14" and "role" in m.field and "недопустимое" in m.message]
         self.assertEqual(len(e14), 1)
         
-        # invalid required value (not bool)
+        # invalid factor value
         import shutil
         shutil.rmtree(self.catalog_dir)
         self.catalog_dir.mkdir()
         record = create_valid_record()
-        record["auth_methods"] = [{"type": "password", "storage": "vault3", "required": "yes"}]
+        record["auth_methods"] = [{"type": "password", "storage": "vault3", "factor": "third"}]
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        e14 = [m for m in messages if m.code == "E14" and "required" in m.field and "булевым" in m.message]
+        e14 = [m for m in messages if m.code == "E14" and "factor" in m.field and "недопустимое" in m.message]
         self.assertEqual(len(e14), 1)
 
 
@@ -533,6 +576,14 @@ class TestWarnings(unittest.TestCase):
         from catalogtool.records import assemble_record_for_write, dump_yaml
         filename = f"{record['id']}.archived.yaml" if is_archived else f"{record['id']}.yaml"
         content = dump_yaml(assemble_record_for_write(record))
+        write_file_atomic(self.catalog_dir, filename, content)
+
+    def write_raw(self, record: dict, is_archived: bool = False):
+        """Write the record as-is (without the writer stripping removed fields)."""
+        import yaml
+        filename = f"{record['id']}.archived.yaml" if is_archived else f"{record['id']}.yaml"
+        content = yaml.safe_dump(record, sort_keys=False, allow_unicode=True,
+                                 default_flow_style=False)
         write_file_atomic(self.catalog_dir, filename, content)
 
     def test_W01_unknown_fields(self):
@@ -561,11 +612,49 @@ class TestWarnings(unittest.TestCase):
         shutil.rmtree(self.catalog_dir)
         self.catalog_dir.mkdir()
         record = create_valid_record()
-        record["recovery"] = [{"type": "recovery_codes", "storage": "vault3", "role": "first"}]
+        record["recovery"] = [{"type": "recovery_codes", "storage": "vault3", "role": "main"}]
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
         w01 = [m for m in messages if m.code == "W01" and "недопустимо в recovery" in m.message]
         self.assertEqual(len(w01), 1)
+
+    def test_W01_description_ext_required(self):
+        """C01/C06: the removed fields description, ext, required now give W01 (no error)."""
+        # description at top level (written raw: the writer would strip it)
+        record = create_valid_record()
+        record["description"] = "Salary card and savings account"
+        self.write_raw(record)
+        messages, _ = validate_catalog(self.catalog_dir)
+        w01 = [m for m in messages if m.code == "W01" and m.field == "description"]
+        self.assertEqual(len(w01), 1)
+        errors = [m for m in messages if m.is_error]
+        self.assertEqual(len(errors), 0)
+        
+        # ext at top level
+        import shutil
+        shutil.rmtree(self.catalog_dir)
+        self.catalog_dir.mkdir()
+        record = create_valid_record()
+        record["ext"] = {"foo": "bar"}
+        self.write_raw(record)
+        messages, _ = validate_catalog(self.catalog_dir)
+        w01 = [m for m in messages if m.code == "W01" and m.field == "ext"]
+        self.assertEqual(len(w01), 1)
+        errors = [m for m in messages if m.is_error]
+        self.assertEqual(len(errors), 0)
+        
+        # required inside a method
+        import shutil
+        shutil.rmtree(self.catalog_dir)
+        self.catalog_dir.mkdir()
+        record = create_valid_record()
+        record["auth_methods"] = [{"type": "password", "storage": "vault3", "required": True}]
+        self.write_raw(record)
+        messages, _ = validate_catalog(self.catalog_dir)
+        w01 = [m for m in messages if m.code == "W01" and "required" in m.field]
+        self.assertEqual(len(w01), 1)
+        errors = [m for m in messages if m.is_error]
+        self.assertEqual(len(errors), 0)
 
     def test_W02_empty_auth_methods(self):
         """W02: Empty auth_methods."""
@@ -611,6 +700,21 @@ class TestWarnings(unittest.TestCase):
         w05 = [m for m in messages if m.code == "W05"]
         self.assertEqual(len(w05), 1)
         self.assertIn("vault3", w05[0].message)
+
+    def test_W05_ignores_methods_without_storage(self):
+        """C08: methods without storage (hardware_key, sms) give no W05."""
+        record = create_archived_record()
+        record["auth_methods"] = [
+            {"type": "hardware_key", "label": "yubikey-main"},
+            {"type": "sms", "label": "phone-main"},
+        ]
+        record["recovery"] = [
+            {"type": "sms", "label": "phone-main"},
+        ]
+        self.write_record(record, is_archived=True)
+        messages, _ = validate_catalog(self.catalog_dir)
+        w05 = [m for m in messages if m.code == "W05"]
+        self.assertEqual(len(w05), 0)
 
     def test_W06_archived_password_has_label(self):
         """W06: Archived record: password method has a label."""

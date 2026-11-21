@@ -10,6 +10,7 @@ from .model import (
     VALID_STATUSES,
     VALID_CRITICALITIES,
     VALID_STORAGE,
+    VALID_FACTORS,
     VALID_ROLES,
     ID_PATTERN,
     AUTH_METHOD_TYPES,
@@ -23,12 +24,12 @@ from .model import (
     validate_via_format,
     validate_label,
     validate_rotation_days,
+    validate_factor,
     validate_role,
-    validate_required,
     is_valid_method_type,
     method_has_storage,
     required_binding_for_type,
-    default_role_for_auth_type,
+    default_factor_for_auth_type,
 )
 
 
@@ -325,6 +326,15 @@ def _check_optional_field_types(record_id: str, section_name: str, index: int,
             messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].rotated", 
                 "rotated допустим только для методов с storage", True))
     
+    # factor (only in auth_methods)
+    if "factor" in method:
+        if section != "auth_methods":
+            messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].factor", 
+                "factor допустим только в auth_methods", True))
+        elif not validate_factor(method["factor"]):
+            messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].factor", 
+                f"недопустимое значение factor: {method['factor']}", True))
+    
     # role (only in auth_methods)
     if "role" in method:
         if section != "auth_methods":
@@ -334,19 +344,15 @@ def _check_optional_field_types(record_id: str, section_name: str, index: int,
             messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].role", 
                 f"недопустимое значение role: {method['role']}", True))
     
-    # required (only in auth_methods)
-    if "required" in method:
-        if section != "auth_methods":
-            messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].required", 
-                "required допустим только в auth_methods", True))
-        elif not validate_required(method["required"]):
-            messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].required", 
-                "required должен быть булевым значением", True))
-    
     # note
     if "note" in method and not isinstance(method["note"], str):
         messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].note", 
             "note должен быть строкой", True))
+    
+    # storage on hardware_key
+    if method_type == "hardware_key" and "storage" in method and method["storage"]:
+        messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].storage", 
+            "storage недопустим для hardware_key", True))
 
 
 def _validate_via_references(record: Dict[str, Any], record_id: str, 
@@ -422,7 +428,7 @@ def _validate_archived_warnings(record: Dict[str, Any], record_id: str,
         messages.append(ValidationMessage("W04", record_id, "criticality", 
             "archived запись должна иметь criticality=trivial", False))
     
-    # W05: some storage is not vault3
+    # W05: some storage is not vault3 (ignore methods without storage)
     for section_name in ["auth_methods", "recovery"]:
         for i, method in enumerate(record.get(section_name, [])):
             if not isinstance(method, dict):

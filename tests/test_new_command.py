@@ -39,10 +39,12 @@ class TestNewCommand(unittest.TestCase):
             sys.stderr = old_stderr
     
     def test_new_command_no_input_minimal(self):
-        """Test --no-input with minimal required params."""
+        """Test --no-input with the required params."""
         code, output, error = self.capture_output(
             new_command, self.catalog_dir,
             service="gmail",
+            title="Gmail",
+            criticality="trivial",
             no_input=True
         )
         self.assertEqual(code, 0)
@@ -84,14 +86,207 @@ class TestNewCommand(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Отказ", error)
     
+    def test_new_command_no_input_writes_factor_and_role(self):
+        """C13/C15: factor and role are always written explicitly."""
+        code, output, error = self.capture_output(
+            new_command, self.catalog_dir,
+            service="bank",
+            title="Main Bank",
+            criticality="critical",
+            method=["password:storage=vault1", "totp:storage=vault1", "sms:label=phone-main"],
+            no_input=True
+        )
+        self.assertEqual(code, 0)
+        
+        messages, records = validate_catalog(self.catalog_dir)
+        record = list(records.values())[0]
+        methods = record["auth_methods"]
+        self.assertEqual(len(methods), 3)
+        for m in methods:
+            self.assertIn("factor", m)
+            self.assertIn("role", m)
+        # Defaults: password -> first/main, totp -> second/main, sms -> second/alternative
+        self.assertEqual(methods[0]["factor"], "first")
+        self.assertEqual(methods[0]["role"], "main")
+        self.assertEqual(methods[1]["factor"], "second")
+        self.assertEqual(methods[1]["role"], "main")
+        self.assertEqual(methods[2]["factor"], "second")
+        self.assertEqual(methods[2]["role"], "alternative")
+    
+    def test_new_command_no_input_explicit_factor_and_role(self):
+        """C15: explicit factor/role in --method are used as given."""
+        # Create a referenced record so that the sso via is valid
+        from catalogtool.records import assemble_record_for_write, dump_yaml
+        from catalogtool.store import write_file_atomic
+        existing = {
+            "schema_version": 1,
+            "id": "gmail-m3q9",
+            "title": "Gmail",
+            "service": "gmail",
+            "status": "active",
+            "criticality": "trivial",
+            "created": "2024-03-01",
+            "auth_methods": [{"type": "password", "storage": "vault3"}],
+            "recovery": [],
+            "notes": "",
+        }
+        write_file_atomic(self.catalog_dir, "gmail-m3q9.yaml",
+                          dump_yaml(assemble_record_for_write(existing)))
+        
+        code, output, error = self.capture_output(
+            new_command, self.catalog_dir,
+            service="bank",
+            title="Main Bank",
+            criticality="critical",
+            method=["password:storage=vault1,factor=second,role=alternative",
+                    "sso:via=gmail-m3q9"],
+            no_input=True
+        )
+        self.assertEqual(code, 0)
+        
+        messages, records = validate_catalog(self.catalog_dir)
+        # Find the new record (not gmail-m3q9)
+        new_records = [r for rid, r in records.items() if rid != "gmail-m3q9"]
+        self.assertEqual(len(new_records), 1)
+        methods = new_records[0]["auth_methods"]
+        self.assertEqual(methods[0]["factor"], "second")
+        self.assertEqual(methods[0]["role"], "alternative")
+        # The sso has no explicit factor/role -> defaults (first / main)
+        self.assertEqual(methods[1]["factor"], "first")
+        self.assertEqual(methods[1]["role"], "main")
+    
+    def test_new_command_no_input_other_factor_rule(self):
+        """C15: for 'other': first if it is the first method, otherwise second."""
+        code, output, error = self.capture_output(
+            new_command, self.catalog_dir,
+            service="bank",
+            title="Main Bank",
+            criticality="critical",
+            method=["password:storage=vault1", "other:note=custom"],
+            no_input=True
+        )
+        self.assertEqual(code, 0)
+        
+        messages, records = validate_catalog(self.catalog_dir)
+        record = list(records.values())[0]
+        methods = record["auth_methods"]
+        self.assertEqual(methods[1]["factor"], "second")
+        # role: the password is first/first, the other is second -> main
+        self.assertEqual(methods[1]["role"], "main")
+    
+    def test_new_command_no_input_other_first_method(self):
+        """C15: 'other' as the first method gets factor first."""
+        code, output, error = self.capture_output(
+            new_command, self.catalog_dir,
+            service="bank",
+            title="Main Bank",
+            criticality="critical",
+            method=["other:note=custom"],
+            no_input=True
+        )
+        self.assertEqual(code, 0)
+        
+        messages, records = validate_catalog(self.catalog_dir)
+        record = list(records.values())[0]
+        self.assertEqual(record["auth_methods"][0]["factor"], "first")
+        self.assertEqual(record["auth_methods"][0]["role"], "main")
+    
+    def test_new_command_no_input_invalid_factor(self):
+        """C15: an invalid factor value is an error."""
+        code, output, error = self.capture_output(
+            new_command, self.catalog_dir,
+            service="bank",
+            title="Main Bank",
+            criticality="critical",
+            method=["password:storage=vault1,factor=third"],
+            no_input=True
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("Отказ", error)
+        self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
+    
+    def test_new_command_no_input_invalid_role(self):
+        """C15: an invalid role value is an error."""
+        code, output, error = self.capture_output(
+            new_command, self.catalog_dir,
+            service="bank",
+            title="Main Bank",
+            criticality="critical",
+            method=["password:storage=vault1,role=third"],
+            no_input=True
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("Отказ", error)
+        self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
+    
+    def test_new_command_recovery_rejects_factor(self):
+        """C15: --recovery does not accept factor/role."""
+        code, output, error = self.capture_output(
+            new_command, self.catalog_dir,
+            service="bank",
+            title="Main Bank",
+            criticality="critical",
+            recovery=["recovery_codes:storage=vault1,factor=first"],
+            no_input=True
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("Отказ", error)
+        self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
+    
+    def test_new_command_recovery_rejects_role(self):
+        """C15: --recovery does not accept factor/role."""
+        code, output, error = self.capture_output(
+            new_command, self.catalog_dir,
+            service="bank",
+            title="Main Bank",
+            criticality="critical",
+            recovery=["recovery_codes:storage=vault1,role=main"],
+            no_input=True
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("Отказ", error)
+        self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
+    
+    def test_new_command_no_input_missing_title_and_criticality(self):
+        """C15: missing --service/--title/--criticality gives exit 1."""
+        for kwargs in (
+            {"service": None},
+            {"service": "bank", "title": None},
+            {"service": "bank", "title": "B", "criticality": None},
+        ):
+            code, output, error = self.capture_output(
+                new_command, self.catalog_dir,
+                no_input=True, **kwargs
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("Отказ", error)
+    
+    def test_new_command_no_description_parameter(self):
+        """C15/C16: --description is not accepted any more."""
+        import argparse
+        import catalog
+        parser = catalog.create_parser()
+        with self.assertRaises(SystemExit) as cm:
+            parser.parse_args(["--catalog", str(self.catalog_dir), "--no-input",
+                                "new", "--service", "bank", "--description", "x"])
+        self.assertEqual(cm.exception.code, 2)
+    
+    def test_new_command_delete_keeps_confirm_option(self):
+        """C11/C16: delete keeps --confirm ID."""
+        import catalog
+        parser = catalog.create_parser()
+        args = parser.parse_args(["--catalog", str(self.catalog_dir), "--no-input",
+                                  "delete", "test-a1b2", "--confirm", "test-a1b2"])
+        self.assertEqual(args.command, "delete")
+        self.assertEqual(args.confirm, "test-a1b2")
+    
     def test_new_command_dialog_minimal(self):
         """Test interactive dialog with minimal inputs."""
         inputs = [
             "gmail",      # service
             "",           # title
-            "trivial",    # criticality
+            "3",          # criticality: trivial
             "",           # kind
-            "",           # description
             "",           # end auth methods
             "n",          # no recovery
             "y",          # confirm
@@ -121,18 +316,24 @@ class TestNewCommand(unittest.TestCase):
         code, output, error = self.capture_output(
             new_command, self.catalog_dir,
             service="test",
+            title="Test",
+            criticality="trivial",
             method=["sso"],  # Missing required via
             no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("Запись не создана", error)
-        self.assertIn("E10", error)
+        self.assertIn("Отказ", error)
+        self.assertIn("via", error)
+        # The file must not be created
+        self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
     
     def test_new_command_validation_report_printed(self):
         """Test that validation report is printed after new."""
         code, output, error = self.capture_output(
             new_command, self.catalog_dir,
             service="gmail",
+            title="Gmail",
+            criticality="trivial",
             no_input=True
         )
         self.assertEqual(code, 0)
@@ -145,6 +346,8 @@ class TestNewCommand(unittest.TestCase):
         code, output, error = self.capture_output(
             new_command, self.catalog_dir,
             service="My Service",
+            title="My Service",
+            criticality="trivial",
             no_input=True
         )
         self.assertEqual(code, 0)
@@ -156,6 +359,8 @@ class TestNewCommand(unittest.TestCase):
         code, _, _ = self.capture_output(
             new_command, self.catalog_dir,
             service="test",
+            title="Test",
+            criticality="trivial",
             no_input=True
         )
         self.assertEqual(code, 0)
@@ -164,6 +369,8 @@ class TestNewCommand(unittest.TestCase):
         code, output, error = self.capture_output(
             new_command, self.catalog_dir,
             service="test",
+            title="Test",
+            criticality="trivial",
             no_input=True
         )
         self.assertEqual(code, 0)

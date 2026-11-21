@@ -55,8 +55,7 @@ class TestArchiveCommand(unittest.TestCase):
             "created": "2024-03-01",
             "auth_methods": [{"type": "password", "storage": "vault1", "label": "pw-a"}],
             "recovery": [{"type": "recovery_codes", "storage": "vault1"}],
-            "notes": "",
-            "ext": {}
+            "notes": ""
         }
         record.update(overrides)
         return record
@@ -87,7 +86,7 @@ class TestArchiveCommand(unittest.TestCase):
         self.assertEqual(archived_record["status"], "archived")
         self.assertEqual(archived_record["criticality"], "trivial")
         self.assertIn("test reason", archived_record["archive"]["reason"])
-        self.assertIn("(previous criticality: critical)", archived_record["archive"]["reason"])
+        self.assertIn("(прежняя критичность: critical)", archived_record["archive"]["reason"])
         
         # Check neutralized: storage -> vault3, password label removed, rotated = today
         for m in archived_record["auth_methods"]:
@@ -127,6 +126,68 @@ class TestArchiveCommand(unittest.TestCase):
         # Check W07: password rotated missing or before archive.date
         w07 = [m for m in messages if m.code == "W07" and m.record_id == "test-a1b2"]
         self.assertEqual(len(w07), 1)
+
+    def test_archive_reason_suffix_exact_text(self):
+        """C17: the reason suffix is the literal Russian text."""
+        record = self.create_active_record("test-a1b2", criticality="useful")
+        self.write_record(record)
+        
+        code, output, error = self.capture_output(
+            archive_command, self.catalog_dir, "test-a1b2",
+            reason="test reason", neutralized=False, no_input=True
+        )
+        self.assertEqual(code, 0)
+        
+        messages, records = validate_catalog(self.catalog_dir)
+        archived_record = records["test-a1b2"]
+        self.assertEqual(archived_record["archive"]["reason"],
+                         "test reason (прежняя критичность: useful)")
+
+    def test_archive_reason_no_suffix_for_trivial(self):
+        """C17: no suffix when the previous criticality was trivial."""
+        record = self.create_active_record("test-a1b2", criticality="trivial")
+        self.write_record(record)
+        
+        code, output, error = self.capture_output(
+            archive_command, self.catalog_dir, "test-a1b2",
+            reason="test reason", neutralized=False, no_input=True
+        )
+        self.assertEqual(code, 0)
+        
+        messages, records = validate_catalog(self.catalog_dir)
+        archived_record = records["test-a1b2"]
+        self.assertEqual(archived_record["archive"]["reason"], "test reason")
+
+    def test_archive_neutralized_leaves_methods_without_storage(self):
+        """C17: hardware_key and sms (no storage) are left untouched."""
+        record = self.create_active_record("test-a1b2", criticality="critical")
+        record["auth_methods"] = [
+            {"type": "password", "storage": "vault1", "label": "pw-a"},
+            {"type": "hardware_key", "label": "yubikey-main"},
+            {"type": "sms", "label": "phone-main"},
+        ]
+        self.write_record(record)
+        
+        code, output, error = self.capture_output(
+            archive_command, self.catalog_dir, "test-a1b2",
+            reason="test reason", neutralized=True, no_input=True
+        )
+        self.assertEqual(code, 0)
+        
+        messages, records = validate_catalog(self.catalog_dir)
+        archived_record = records["test-a1b2"]
+        for m in archived_record["auth_methods"]:
+            if m["type"] == "hardware_key":
+                self.assertNotIn("storage", m)
+                self.assertEqual(m["label"], "yubikey-main")
+                self.assertNotIn("rotated", m)
+            if m["type"] == "sms":
+                self.assertNotIn("storage", m)
+                self.assertEqual(m["label"], "phone-main")
+            if m["type"] == "password":
+                self.assertEqual(m["storage"], "vault3")
+                self.assertNotIn("label", m)
+                self.assertEqual(m["rotated"], date.today().isoformat())
     
     def test_archive_already_archived(self):
         """Test archive refuses already archived record."""
@@ -228,8 +289,7 @@ class TestDeleteCommand(unittest.TestCase):
             "created": "2024-03-01",
             "auth_methods": [{"type": "password", "storage": "vault3"}],
             "recovery": [],
-            "notes": "",
-            "ext": {}
+            "notes": ""
         }
         record.update(overrides)
         return record
@@ -337,6 +397,53 @@ class TestDeleteCommand(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Общие метки", output)
         self.assertIn("shared-pw", output)
+
+    def test_delete_shared_labels_across_sections_and_types(self):
+        """C11: shared label between different sections and types is printed with section and type."""
+        record1 = self.create_active_record("test-a1b2")
+        record1["auth_methods"] = [{"type": "sms", "label": "phone-main"}]
+        self.write_record(record1)
+        
+        record2 = self.create_active_record("other-c3d4")
+        record2["auth_methods"] = [{"type": "passkey", "label": "phone-main"}]
+        record2["recovery"] = [{"type": "sms", "label": "phone-main"}]
+        self.write_record(record2)
+        
+        code, output, error = self.capture_output(
+            delete_command, self.catalog_dir, "test-a1b2",
+            confirm_id="test-a1b2", no_input=True
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Общие метки", output)
+        self.assertIn("phone-main", output)
+        self.assertIn("other-c3d4", output)
+        self.assertIn("auth_methods", output)
+        self.assertIn("recovery", output)
+        self.assertIn("passkey", output)
+        self.assertIn("sms", output)
+
+    def test_delete_references_list_includes_section_and_type(self):
+        """C11: reference list output includes ID, status, section, method type."""
+        target = self.create_active_record("target-a1b2")
+        self.write_record(target)
+        
+        ref = self.create_active_record("ref-c3d4")
+        ref["auth_methods"] = [{"type": "sso", "via": "target-a1b2"}]
+        ref["recovery"] = [{"type": "account_recovery", "via": "target-a1b2"}]
+        self.write_record(ref)
+        
+        code, output, error = self.capture_output(
+            delete_command, self.catalog_dir, "target-a1b2",
+            confirm_id="target-a1b2", no_input=True
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("ref-c3d4", error)
+        self.assertIn("auth_methods", error)
+        self.assertIn("recovery", error)
+        self.assertIn("sso", error)
+        self.assertIn("account_recovery", error)
+        # The file must remain
+        self.assertTrue((self.catalog_dir / "target-a1b2.yaml").exists())
     
     def test_delete_confirmation_required(self):
         """Test delete requires confirmation."""

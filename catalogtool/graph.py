@@ -46,17 +46,20 @@ def find_children(records: Dict[str, Dict[str, Any]], target_id: str) -> List[Di
     return children
 
 
-def find_shared_labels(records: Dict[str, Dict[str, Any]], record_id: str) -> List[Tuple[str, str, str]]:
+def find_shared_labels(records: Dict[str, Dict[str, Any]], record_id: str) -> List[Tuple[str, str, str, str, str, str]]:
     """
-    Find labels (type, label) shared with other records.
-    Returns list of (type, label, other_record_id)
+    Find labels shared with other records (by label VALUE only, per SPEC 2.2).
+    Two methods share a label if their label strings are equal (exact,
+    case-sensitive), regardless of method type and section.
+    Returns list of (label, other_record_id, section, method_type,
+                     own_section, own_method_type) entries for other records only.
     """
     record = records.get(record_id)
     if not record:
         return []
     
-    # Collect this record's labels
-    my_labels = set()
+    # Collect this record's labels: label -> list of (section, method_type)
+    my_labels = {}
     for section_name in ["auth_methods", "recovery"]:
         for method in record.get(section_name, []):
             if not isinstance(method, dict):
@@ -64,7 +67,7 @@ def find_shared_labels(records: Dict[str, Dict[str, Any]], record_id: str) -> Li
             label = method.get("label")
             method_type = method.get("type")
             if label and method_type:
-                my_labels.add((method_type, label))
+                my_labels.setdefault(label, []).append((section_name, method_type))
     
     # Find matches in other records
     shared = []
@@ -77,8 +80,12 @@ def find_shared_labels(records: Dict[str, Dict[str, Any]], record_id: str) -> Li
                     continue
                 label = method.get("label")
                 method_type = method.get("type")
-                if label and method_type and (method_type, label) in my_labels:
-                    shared.append((method_type, label, other_id))
+                if not label or not method_type:
+                    continue
+                if label in my_labels:
+                    for own_section, own_method_type in my_labels[label]:
+                        shared.append((label, other_id, section_name, method_type,
+                                       own_section, own_method_type))
     
     return shared
 
@@ -97,8 +104,16 @@ def filter_records(
 ) -> List[Dict[str, Any]]:
     """
     Filter records by multiple criteria (AND logic).
-    Returns list of matching records with id, status, criticality, title.
+    Record-level filters: status, criticality, kind, service, text.
+    Method-level filters: method_type, label, via, storage. They search both
+    sections and must all be satisfied by the SAME method.
+    Without method-level filters: one entry per record.
+    With at least one method-level filter: one entry per matching method
+    (with 'section', 'method_type' and 'match_value' keys).
+    Returns list of matching entries with id, status, criticality, title.
     """
+    has_method_filters = bool(method_type or label or via or storage)
+    
     results = []
     for record_id, record in records.items():
         # Status filter
@@ -117,7 +132,7 @@ def filter_records(
         if service and record.get("service") != service:
             continue
         
-        # Text filter (case-insensitive substring in id, title, service, kind, description, notes)
+        # Text filter (case-insensitive substring in id, title, service, kind, notes)
         if text:
             text_lower = text.lower()
             searchable = " ".join([
@@ -125,72 +140,57 @@ def filter_records(
                 record.get("title", ""),
                 record.get("service", ""),
                 record.get("kind", ""),
-                record.get("description", ""),
                 record.get("notes", ""),
             ]).lower()
             if text_lower not in searchable:
                 continue
         
-        # Method type filter
-        if method_type:
-            found = False
-            for section_name in ["auth_methods", "recovery"]:
-                for method in record.get(section_name, []):
-                    if isinstance(method, dict) and method.get("type") == method_type:
-                        found = True
-                        break
-                if found:
-                    break
-            if not found:
-                continue
-        
-        # Label filter
-        if label:
-            found = False
-            for section_name in ["auth_methods", "recovery"]:
-                for method in record.get(section_name, []):
-                    if isinstance(method, dict) and method.get("label") == label:
-                        found = True
-                        break
-                if found:
-                    break
-            if not found:
-                continue
-        
-        # Via filter
-        if via:
-            found = False
-            for section_name in ["auth_methods", "recovery"]:
-                for method in record.get(section_name, []):
-                    if isinstance(method, dict) and method.get("via") == via:
-                        found = True
-                        break
-                if found:
-                    break
-            if not found:
-                continue
-        
-        # Storage filter
-        if storage:
-            found = False
-            for section_name in ["auth_methods", "recovery"]:
-                for method in record.get(section_name, []):
-                    if isinstance(method, dict) and method.get("storage") == storage:
-                        found = True
-                        break
-                if found:
-                    break
-            if not found:
-                continue
-        
-        # All filters passed
-        results.append({
+        base = {
             "id": record_id,
             "status": record.get("status", ""),
             "criticality": record.get("criticality", ""),
             "title": record.get("title", ""),
-        })
+        }
+        
+        if not has_method_filters:
+            results.append(dict(base))
+            continue
+        
+        # Method-level filters: one line per matching method
+        for section_name in ["auth_methods", "recovery"]:
+            for index, method in enumerate(record.get(section_name, [])):
+                if not isinstance(method, dict):
+                    continue
+                if method_type and method.get("type") != method_type:
+                    continue
+                if label and method.get("label") != label:
+                    continue
+                if via and method.get("via") != via:
+                    continue
+                if storage and method.get("storage") != storage:
+                    continue
+                entry = dict(base)
+                entry["section"] = section_name
+                entry["method_type"] = method.get("type", "")
+                entry["index"] = index
+                entry["match_value"] = _match_value(method, method_type, label, via, storage)
+                results.append(entry)
     
-    # Sort by ID
-    results.sort(key=lambda x: x["id"])
+    # Sort by ID, then section (auth_methods first), then position in the list
+    results.sort(key=lambda x: (x["id"], 0 if x.get("section") == "auth_methods" else 1,
+                                 x.get("index", 0)))
     return results
+
+
+def _match_value(method: Dict[str, Any], method_type: Optional[str], label: Optional[str],
+                 via: Optional[str], storage: Optional[str]) -> str:
+    """Get the matched value for the extra output column."""
+    if label:
+        return method.get("label", "") or ""
+    if via:
+        return method.get("via", "") or ""
+    if storage:
+        return method.get("storage", "") or ""
+    if method_type:
+        return method.get("type", "") or ""
+    return ""

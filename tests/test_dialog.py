@@ -1,6 +1,6 @@
 """
-Tests for dialog.py: input substitution, method loop, re-prompt on invalid input,
-defaults, refusal at confirmation, --no-input mode.
+Tests for dialog.py: input substitution, numbered menus, method loop, re-prompt
+on invalid input, defaults, refusal at confirmation, --no-input mode.
 """
 import unittest
 import tempfile
@@ -9,12 +9,14 @@ from pathlib import Path
 
 from catalogtool.dialog import (
     parse_method_spec, validate_method_input, prompt_with_validation,
-    prompt_choice, confirm, run_signin_method_loop, run_recovery_method_loop,
+    prompt_choice, prompt_numbered_menu, confirm, run_signin_method_loop,
+    run_recovery_method_loop, apply_factor_role_defaults,
     build_record_from_dialog, DialogError
 )
-from catalogtool.model import generate_id
-from catalogtool.store import write_file_atomic
-from catalogtool.records import assemble_record_for_write, dump_yaml
+from catalogtool.model import (
+    generate_id, AUTH_TYPE_NUMBERS, RECOVERY_TYPE_NUMBERS, VAULT_NUMBERS,
+    CRITICALITY_NUMBERS, FACTOR_NUMBERS, ROLE_NUMBERS,
+)
 
 
 class TestParseMethodSpec(unittest.TestCase):
@@ -34,13 +36,10 @@ class TestParseMethodSpec(unittest.TestCase):
         result = parse_method_spec("account_recovery:via=gmail-m3q9")
         self.assertEqual(result, {"type": "account_recovery", "via": "gmail-m3q9"})
     
-    def test_parse_required_true(self):
-        result = parse_method_spec("password:storage=vault1,required=true")
-        self.assertEqual(result["required"], True)
-    
-    def test_parse_required_false(self):
-        result = parse_method_spec("password:storage=vault1,required=false")
-        self.assertEqual(result["required"], False)
+    def test_parse_factor_and_role(self):
+        result = parse_method_spec("sso:via=gmail-m3q9,factor=first,role=alternative")
+        self.assertEqual(result["factor"], "first")
+        self.assertEqual(result["role"], "alternative")
     
     def test_parse_type_only(self):
         # Just type without parameters is now valid
@@ -86,6 +85,16 @@ class TestValidateMethodInput(unittest.TestCase):
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
         self.assertIn("обязательное поле label", errors[0])
     
+    def test_hardware_key_missing_label(self):
+        method = {"type": "hardware_key"}
+        errors = validate_method_input(method, "auth_methods", self.existing_ids)
+        self.assertIn("обязательное поле label", errors[0])
+    
+    def test_hardware_key_with_storage(self):
+        method = {"type": "hardware_key", "label": "yubikey-main", "storage": "vault1"}
+        errors = validate_method_input(method, "auth_methods", self.existing_ids)
+        self.assertIn("storage недопустим", errors[0])
+    
     def test_passkey_storage_or_label(self):
         method = {"type": "passkey"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
@@ -109,6 +118,15 @@ class TestValidateMethodInput(unittest.TestCase):
         errors = validate_method_input(method, "recovery", self.existing_ids)
         self.assertEqual(errors, [])
     
+    def test_recovery_sms_label(self):
+        method = {"type": "sms", "label": "phone-main"}
+        errors = validate_method_input(method, "recovery", self.existing_ids)
+        self.assertEqual(errors, [])
+        
+        method = {"type": "sms"}
+        errors = validate_method_input(method, "recovery", self.existing_ids)
+        self.assertIn("обязательное поле label", errors[0])
+    
     def test_recovery_recovery_codes_storage(self):
         method = {"type": "recovery_codes", "storage": "vault1"}
         errors = validate_method_input(method, "recovery", self.existing_ids)
@@ -130,14 +148,95 @@ class TestValidateMethodInput(unittest.TestCase):
         self.assertIn("только для методов с storage", errors[0])
     
     def test_role_in_recovery(self):
-        method = {"type": "recovery_codes", "storage": "vault1", "role": "first"}
+        method = {"type": "recovery_codes", "storage": "vault1", "role": "main"}
         errors = validate_method_input(method, "recovery", self.existing_ids)
         self.assertIn("только в auth_methods", errors[0])
     
-    def test_required_in_recovery(self):
-        method = {"type": "recovery_codes", "storage": "vault1", "required": True}
+    def test_factor_in_recovery(self):
+        method = {"type": "recovery_codes", "storage": "vault1", "factor": "first"}
         errors = validate_method_input(method, "recovery", self.existing_ids)
         self.assertIn("только в auth_methods", errors[0])
+    
+    def test_invalid_factor(self):
+        method = {"type": "password", "storage": "vault1", "factor": "third"}
+        errors = validate_method_input(method, "auth_methods", self.existing_ids)
+        self.assertIn("Недопустимое значение factor", errors[0])
+    
+    def test_invalid_role(self):
+        method = {"type": "password", "storage": "vault1", "role": "third"}
+        errors = validate_method_input(method, "auth_methods", self.existing_ids)
+        self.assertIn("Недопустимое значение role", errors[0])
+
+
+class TestNumberedMenus(unittest.TestCase):
+    """C12: numbered menus with fixed numbering tables."""
+    
+    def make_provider(self, inputs):
+        provider = iter(inputs)
+        def input_func(prompt):
+            return next(provider)
+        return input_func
+    
+    def test_numbering_tables_are_fixed(self):
+        self.assertEqual(AUTH_TYPE_NUMBERS,
+                         ["password", "sso", "passkey", "totp", "sms",
+                          "code_delivery", "hardware_key", "other"])
+        self.assertEqual(RECOVERY_TYPE_NUMBERS,
+                         ["account_recovery", "sms", "recovery_codes", "other"])
+        self.assertEqual(VAULT_NUMBERS, ["vault1", "vault2", "vault3"])
+        self.assertEqual(CRITICALITY_NUMBERS, ["critical", "useful", "trivial"])
+        self.assertEqual(FACTOR_NUMBERS, ["first", "second"])
+        self.assertEqual(ROLE_NUMBERS, ["main", "alternative"])
+    
+    def test_menu_accepts_valid_digit(self):
+        input_func = self.make_provider(["3"])
+        result = prompt_numbered_menu(input_func, "Выбор:", AUTH_TYPE_NUMBERS)
+        self.assertEqual(result, "passkey")
+    
+    def test_menu_rejects_out_of_range_digit(self):
+        input_func = self.make_provider(["9", "1"])
+        result = prompt_numbered_menu(input_func, "Выбор:", AUTH_TYPE_NUMBERS)
+        self.assertEqual(result, "password")
+    
+    def test_menu_rejects_non_digit_text(self):
+        input_func = self.make_provider(["password", "2"])
+        result = prompt_numbered_menu(input_func, "Выбор:", AUTH_TYPE_NUMBERS)
+        self.assertEqual(result, "sso")
+    
+    def test_menu_default_accepted_by_empty_enter(self):
+        input_func = self.make_provider([""])
+        result = prompt_numbered_menu(input_func, "Выбор:", VAULT_NUMBERS, default="vault2")
+        self.assertEqual(result, "vault2")
+    
+    def test_menu_without_default_rejects_empty_enter(self):
+        input_func = self.make_provider(["", "2"])
+        result = prompt_numbered_menu(input_func, "Выбор:", CRITICALITY_NUMBERS, default=None)
+        self.assertEqual(result, "useful")
+    
+    def test_criticality_menu_numbers(self):
+        input_func = self.make_provider(["1"])
+        result = prompt_numbered_menu(input_func, "Критичность:", CRITICALITY_NUMBERS)
+        self.assertEqual(result, "critical")
+    
+    def test_factor_menu_numbers(self):
+        input_func = self.make_provider(["2"])
+        result = prompt_numbered_menu(input_func, "Фактор:", FACTOR_NUMBERS)
+        self.assertEqual(result, "second")
+    
+    def test_role_menu_numbers(self):
+        input_func = self.make_provider(["2"])
+        result = prompt_numbered_menu(input_func, "Роль:", ROLE_NUMBERS)
+        self.assertEqual(result, "alternative")
+    
+    def test_vault_menu_numbers(self):
+        input_func = self.make_provider(["3"])
+        result = prompt_numbered_menu(input_func, "Хранилище:", VAULT_NUMBERS)
+        self.assertEqual(result, "vault3")
+    
+    def test_recovery_type_menu_numbers(self):
+        input_func = self.make_provider(["2"])
+        result = prompt_numbered_menu(input_func, "Тип:", RECOVERY_TYPE_NUMBERS)
+        self.assertEqual(result, "sms")
 
 
 class TestPromptHelpers(unittest.TestCase):
@@ -176,6 +275,54 @@ class TestPromptHelpers(unittest.TestCase):
         self.assertTrue(confirm(input_func, "Test?", default=False))
 
 
+class TestFactorRoleDefaults(unittest.TestCase):
+    """C15: defaults for omitted factor/role in command-line order."""
+    
+    def test_factor_from_type_table(self):
+        methods = apply_factor_role_defaults([
+            {"type": "password", "storage": "vault1"},
+            {"type": "totp", "storage": "vault1"},
+        ])
+        self.assertEqual(methods[0]["factor"], "first")
+        self.assertEqual(methods[1]["factor"], "second")
+    
+    def test_other_first_is_first(self):
+        methods = apply_factor_role_defaults([
+            {"type": "other", "note": "x"},
+        ])
+        self.assertEqual(methods[0]["factor"], "first")
+    
+    def test_other_later_is_second(self):
+        methods = apply_factor_role_defaults([
+            {"type": "password", "storage": "vault1"},
+            {"type": "other", "note": "x"},
+        ])
+        self.assertEqual(methods[1]["factor"], "second")
+    
+    def test_role_alternative_when_same_factor(self):
+        methods = apply_factor_role_defaults([
+            {"type": "password", "storage": "vault1"},
+            {"type": "sso", "via": "gmail-m3q9"},
+        ])
+        self.assertEqual(methods[0]["role"], "main")
+        self.assertEqual(methods[1]["role"], "alternative")
+    
+    def test_role_main_when_different_factor(self):
+        methods = apply_factor_role_defaults([
+            {"type": "password", "storage": "vault1"},
+            {"type": "totp", "storage": "vault1"},
+        ])
+        self.assertEqual(methods[0]["role"], "main")
+        self.assertEqual(methods[1]["role"], "main")
+    
+    def test_explicit_values_are_kept(self):
+        methods = apply_factor_role_defaults([
+            {"type": "password", "storage": "vault1", "factor": "second", "role": "alternative"},
+        ])
+        self.assertEqual(methods[0]["factor"], "second")
+        self.assertEqual(methods[0]["role"], "alternative")
+
+
 class TestSigninMethodLoop(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
@@ -197,12 +344,12 @@ class TestSigninMethodLoop(unittest.TestCase):
     
     def test_add_password_method(self):
         inputs = [
-            "password",  # method type
-            "vault1",    # storage
+            "1",         # type: password
+            "",          # factor (default first)
+            "",          # role (default main)
+            "",          # storage (default vault1 for critical)
             "",          # rotation_days (empty)
             "",          # rotated (empty)
-            "",          # role (default first)
-            "n",         # required (no)
             "",          # end loop
         ]
         provider = iter(inputs)
@@ -213,17 +360,18 @@ class TestSigninMethodLoop(unittest.TestCase):
         self.assertEqual(len(methods), 1)
         self.assertEqual(methods[0]["type"], "password")
         self.assertEqual(methods[0]["storage"], "vault1")
-        self.assertEqual(methods[0].get("role"), "first")
+        self.assertEqual(methods[0]["factor"], "first")
+        self.assertEqual(methods[0]["role"], "main")
     
     def test_add_totp_method(self):
         inputs = [
-            "totp",
-            "vault2",
-            "",
-            "",
-            "",
-            "n",
-            "",
+            "4",         # type: totp
+            "",          # factor (default second)
+            "",          # role (default main)
+            "",          # storage (default vault2 for useful)
+            "",          # rotation_days
+            "",          # rotated
+            "",          # end loop
         ]
         provider = iter(inputs)
         def input_func(prompt):
@@ -233,17 +381,17 @@ class TestSigninMethodLoop(unittest.TestCase):
         self.assertEqual(len(methods), 1)
         self.assertEqual(methods[0]["type"], "totp")
         self.assertEqual(methods[0]["storage"], "vault2")
-        self.assertEqual(methods[0].get("role"), "second")
+        self.assertEqual(methods[0]["factor"], "second")
+        self.assertEqual(methods[0]["role"], "main")
     
     def test_add_sso_method(self):
-        # First create a record to reference
         existing_ids = {"gmail-m3q9"}
         inputs = [
-            "sso",
-            "gmail-m3q9",
-            "",
-            "n",
-            "",
+            "2",         # type: sso
+            "",          # factor (default first)
+            "",          # role (default main - first method)
+            "gmail-m3q9",  # via
+            "",          # end loop
         ]
         provider = iter(inputs)
         def input_func(prompt):
@@ -253,17 +401,71 @@ class TestSigninMethodLoop(unittest.TestCase):
         self.assertEqual(len(methods), 1)
         self.assertEqual(methods[0]["type"], "sso")
         self.assertEqual(methods[0]["via"], "gmail-m3q9")
+        self.assertEqual(methods[0]["factor"], "first")
+        self.assertEqual(methods[0]["role"], "main")
+    
+    def test_sso_after_password_gets_alternative(self):
+        existing_ids = {"gmail-m3q9"}
+        inputs = [
+            "1",         # type: password
+            "",          # factor
+            "",          # role
+            "",          # storage
+            "",          # rotation_days
+            "",          # rotated
+            "2",         # type: sso
+            "",          # factor (default first)
+            "",          # role (default alternative - same factor)
+            "gmail-m3q9",  # via
+            "",          # end loop
+        ]
+        provider = iter(inputs)
+        def input_func(prompt):
+            return next(provider)
+        
+        methods = run_signin_method_loop(input_func, "trivial", existing_ids)
+        self.assertEqual(len(methods), 2)
+        self.assertEqual(methods[0]["role"], "main")
+        self.assertEqual(methods[1]["role"], "alternative")
+        self.assertEqual(methods[1]["factor"], "first")
+    
+    def test_totp_then_sms_sms_gets_alternative(self):
+        inputs = [
+            "4",         # type: totp
+            "",          # factor (second)
+            "",          # role (main)
+            "",          # storage
+            "",          # rotation_days
+            "",          # rotated
+            "5",         # type: sms
+            "",          # factor (second)
+            "",          # role (alternative - same factor)
+            "phone-main",  # label
+            "",          # end loop
+        ]
+        provider = iter(inputs)
+        def input_func(prompt):
+            return next(provider)
+        
+        methods = run_signin_method_loop(input_func, "trivial", self.existing_ids)
+        self.assertEqual(len(methods), 2)
+        self.assertEqual(methods[0]["factor"], "second")
+        self.assertEqual(methods[0]["role"], "main")
+        self.assertEqual(methods[1]["factor"], "second")
+        self.assertEqual(methods[1]["role"], "alternative")
+        self.assertEqual(methods[1]["label"], "phone-main")
     
     def test_invalid_then_valid(self):
         inputs = [
-            "unknown_type",  # invalid type
-            "password",      # valid type
-            "vault1",
-            "",
-            "",
-            "",
-            "n",
-            "",
+            "unknown_type",  # invalid: not a digit
+            "9",             # out of range
+            "1",             # valid: password
+            "",              # factor
+            "",              # role
+            "",              # storage
+            "",              # rotation_days
+            "",              # rotated
+            "",              # end loop
         ]
         provider = iter(inputs)
         def input_func(prompt):
@@ -272,6 +474,145 @@ class TestSigninMethodLoop(unittest.TestCase):
         methods = run_signin_method_loop(input_func, "trivial", self.existing_ids)
         self.assertEqual(len(methods), 1)
         self.assertEqual(methods[0]["type"], "password")
+    
+    def test_hardware_key_only_label_no_storage_question(self):
+        inputs = [
+            "7",         # type: hardware_key
+            "",          # factor (default second)
+            "",          # role (default main)
+            "yubikey-main",  # label
+            "",          # end loop
+        ]
+        provider = iter(inputs)
+        def input_func(prompt):
+            return next(provider)
+        
+        methods = run_signin_method_loop(input_func, "trivial", self.existing_ids)
+        self.assertEqual(len(methods), 1)
+        self.assertEqual(methods[0]["type"], "hardware_key")
+        self.assertEqual(methods[0]["label"], "yubikey-main")
+        self.assertNotIn("storage", methods[0])
+        self.assertNotIn("rotated", methods[0])
+        self.assertNotIn("rotation_days", methods[0])
+    
+    def test_passkey_storage_only(self):
+        inputs = [
+            "3",         # type: passkey
+            "",          # factor
+            "",          # role
+            "1",         # storage: vault1
+            "",          # label (skipped)
+            "",          # rotation_days
+            "",          # rotated
+            "",          # end loop
+        ]
+        provider = iter(inputs)
+        def input_func(prompt):
+            return next(provider)
+        
+        methods = run_signin_method_loop(input_func, "trivial", self.existing_ids)
+        self.assertEqual(len(methods), 1)
+        self.assertEqual(methods[0]["storage"], "vault1")
+        self.assertNotIn("label", methods[0])
+    
+    def test_passkey_label_only(self):
+        inputs = [
+            "3",         # type: passkey
+            "",          # factor
+            "",          # role
+            "",          # storage (skipped)
+            "key-a",     # label
+            "",          # end loop
+        ]
+        provider = iter(inputs)
+        def input_func(prompt):
+            return next(provider)
+        
+        methods = run_signin_method_loop(input_func, "trivial", self.existing_ids)
+        self.assertEqual(len(methods), 1)
+        self.assertEqual(methods[0]["label"], "key-a")
+        self.assertNotIn("storage", methods[0])
+    
+    def test_passkey_both(self):
+        inputs = [
+            "3",         # type: passkey
+            "",          # factor
+            "",          # role
+            "2",         # storage: vault2
+            "key-a",     # label
+            "",          # rotation_days
+            "",          # rotated
+            "",          # end loop
+        ]
+        provider = iter(inputs)
+        def input_func(prompt):
+            return next(provider)
+        
+        methods = run_signin_method_loop(input_func, "trivial", self.existing_ids)
+        self.assertEqual(len(methods), 1)
+        self.assertEqual(methods[0]["storage"], "vault2")
+        self.assertEqual(methods[0]["label"], "key-a")
+    
+    def test_passkey_neither_reasks(self):
+        inputs = [
+            "3",         # type: passkey
+            "",          # factor
+            "",          # role
+            "",          # storage (skipped)
+            "",          # label (skipped) -> re-ask
+            "1",         # storage: vault1
+            "key-a",     # label
+            "",          # rotation_days
+            "",          # rotated
+            "",          # end loop
+        ]
+        provider = iter(inputs)
+        def input_func(prompt):
+            return next(provider)
+        
+        methods = run_signin_method_loop(input_func, "trivial", self.existing_ids)
+        self.assertEqual(len(methods), 1)
+        self.assertEqual(methods[0]["storage"], "vault1")
+        self.assertEqual(methods[0]["label"], "key-a")
+    
+    def test_other_first_gets_first(self):
+        inputs = [
+            "8",         # type: other
+            "",          # factor (default first - no earlier methods)
+            "",          # role (default main)
+            "some note",  # note
+            "",          # end loop
+        ]
+        provider = iter(inputs)
+        def input_func(prompt):
+            return next(provider)
+        
+        methods = run_signin_method_loop(input_func, "trivial", self.existing_ids)
+        self.assertEqual(len(methods), 1)
+        self.assertEqual(methods[0]["factor"], "first")
+        self.assertEqual(methods[0]["role"], "main")
+    
+    def test_other_later_gets_second(self):
+        inputs = [
+            "1",         # type: password
+            "",          # factor
+            "",          # role
+            "",          # storage
+            "",          # rotation_days
+            "",          # rotated
+            "8",         # type: other
+            "",          # factor (default second - earlier methods exist)
+            "",          # role (default main)
+            "some note",  # note
+            "",          # end loop
+        ]
+        provider = iter(inputs)
+        def input_func(prompt):
+            return next(provider)
+        
+        methods = run_signin_method_loop(input_func, "trivial", self.existing_ids)
+        self.assertEqual(len(methods), 2)
+        self.assertEqual(methods[1]["factor"], "second")
     
     def test_predefined_methods(self):
         predefined = [{"type": "password", "storage": "vault1"}]
@@ -283,6 +624,8 @@ class TestSigninMethodLoop(unittest.TestCase):
         methods = run_signin_method_loop(input_func, "trivial", self.existing_ids, predefined)
         self.assertEqual(len(methods), 1)
         self.assertEqual(methods[0]["type"], "password")
+        self.assertEqual(methods[0]["factor"], "first")
+        self.assertEqual(methods[0]["role"], "main")
 
 
 class TestRecoveryMethodLoop(unittest.TestCase):
@@ -306,9 +649,9 @@ class TestRecoveryMethodLoop(unittest.TestCase):
     
     def test_add_account_recovery(self):
         inputs = [
-            "account_recovery",
-            "gmail-m3q9",
-            "",
+            "1",         # type: account_recovery
+            "gmail-m3q9",  # via
+            "",          # end loop
         ]
         provider = iter(inputs)
         def input_func(prompt):
@@ -318,14 +661,17 @@ class TestRecoveryMethodLoop(unittest.TestCase):
         self.assertEqual(len(methods), 1)
         self.assertEqual(methods[0]["type"], "account_recovery")
         self.assertEqual(methods[0]["via"], "gmail-m3q9")
+        # No factor/role questions in recovery
+        self.assertNotIn("factor", methods[0])
+        self.assertNotIn("role", methods[0])
     
     def test_add_recovery_codes(self):
         inputs = [
-            "recovery_codes",
-            "vault1",
-            "",         # rotation_days
-            "",         # rotated
-            "",         # end loop
+            "3",         # type: recovery_codes
+            "",          # storage (default vault1 for critical)
+            "",          # rotation_days
+            "",          # rotated
+            "",          # end loop
         ]
         provider = iter(inputs)
         def input_func(prompt):
@@ -335,6 +681,23 @@ class TestRecoveryMethodLoop(unittest.TestCase):
         self.assertEqual(len(methods), 1)
         self.assertEqual(methods[0]["type"], "recovery_codes")
         self.assertEqual(methods[0]["storage"], "vault1")
+    
+    def test_add_recovery_sms(self):
+        inputs = [
+            "2",         # type: sms
+            "phone-main",  # label
+            "",          # end loop
+        ]
+        provider = iter(inputs)
+        def input_func(prompt):
+            return next(provider)
+        
+        methods = run_recovery_method_loop(input_func, "trivial", self.existing_ids)
+        self.assertEqual(len(methods), 1)
+        self.assertEqual(methods[0]["type"], "sms")
+        self.assertEqual(methods[0]["label"], "phone-main")
+        self.assertNotIn("factor", methods[0])
+        self.assertNotIn("role", methods[0])
 
 
 class TestBuildRecordFromDialog(unittest.TestCase):
@@ -347,13 +710,13 @@ class TestBuildRecordFromDialog(unittest.TestCase):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
     
     def test_minimal_dialog(self):
-        # Minimal inputs: service, then empty for all optional, empty for methods, no recovery, confirm
+        # Minimal inputs: service, title, criticality, kind, then empty for methods,
+        # no recovery, confirm
         inputs = [
             "gmail",      # service
             "",           # title (default to service)
-            "trivial",    # criticality
+            "3",          # criticality: trivial
             "",           # kind
-            "",           # description
             "",           # end auth_methods loop
             "n",          # no recovery
             "y",          # confirm
@@ -370,24 +733,26 @@ class TestBuildRecordFromDialog(unittest.TestCase):
         self.assertEqual(record["status"], "active")
         self.assertEqual(record["auth_methods"], [])
         self.assertEqual(record["recovery"], [])
+        # No removed fields
+        self.assertNotIn("description", record)
+        self.assertNotIn("ext", record)
     
     def test_with_method_and_recovery(self):
         inputs = [
             "bank",       # service
             "Main Bank",  # title
-            "critical",   # criticality
+            "1",          # criticality: critical
             "bank",       # kind
-            "Salary account",  # description
-            "password",   # auth method type
-            "vault1",     # storage
+            "1",          # auth type: password
+            "",           # factor (default first)
+            "",           # role (default main)
+            "",           # storage (default vault1)
             "",           # rotation_days
             "",           # rotated
-            "",           # role
-            "n",          # required
             "",           # end auth loop
             "y",          # add recovery
-            "recovery_codes",  # recovery type
-            "vault1",     # storage
+            "3",          # recovery type: recovery_codes
+            "",           # storage (default vault1)
             "",           # rotation_days
             "",           # rotated
             "",           # end recovery loop
@@ -402,10 +767,11 @@ class TestBuildRecordFromDialog(unittest.TestCase):
         self.assertEqual(record["title"], "Main Bank")
         self.assertEqual(record["criticality"], "critical")
         self.assertEqual(record["kind"], "bank")
-        self.assertEqual(record["description"], "Salary account")
         self.assertEqual(len(record["auth_methods"]), 1)
         self.assertEqual(record["auth_methods"][0]["type"], "password")
         self.assertEqual(record["auth_methods"][0]["storage"], "vault1")
+        self.assertEqual(record["auth_methods"][0]["factor"], "first")
+        self.assertEqual(record["auth_methods"][0]["role"], "main")
         self.assertEqual(len(record["recovery"]), 1)
         self.assertEqual(record["recovery"][0]["type"], "recovery_codes")
         self.assertEqual(record["recovery"][0]["storage"], "vault1")
@@ -426,6 +792,8 @@ class TestBuildRecordFromDialog(unittest.TestCase):
         self.assertEqual(len(record["auth_methods"]), 1)
         self.assertEqual(record["auth_methods"][0]["type"], "password")
         self.assertEqual(record["auth_methods"][0]["storage"], "vault2")
+        self.assertEqual(record["auth_methods"][0]["factor"], "first")
+        self.assertEqual(record["auth_methods"][0]["role"], "main")
         self.assertEqual(len(record["recovery"]), 1)
         self.assertEqual(record["recovery"][0]["type"], "recovery_codes")
     
@@ -436,7 +804,7 @@ class TestBuildRecordFromDialog(unittest.TestCase):
     def test_refusal_at_confirmation(self):
         inputs = [
             "gmail",
-            "", "", "", "",
+            "", "3", "",
             "",  # no auth methods
             "n", # no recovery
             "n", # refuse confirmation
@@ -453,15 +821,14 @@ class TestBuildRecordFromDialog(unittest.TestCase):
         inputs = [
             "test",     # service
             "",         # title
-            "critical", # criticality
+            "1",        # criticality: critical
             "",         # kind
-            "",         # description
-            "password", # auth method
+            "1",        # auth type: password
+            "",         # factor
+            "",         # role
             "",         # storage (should default to vault1 for critical)
             "",         # rotation_days
             "",         # rotated
-            "",         # role
-            "n",        # required
             "",         # end loop
             "n",        # no recovery
             "y",        # confirm
@@ -474,26 +841,47 @@ class TestBuildRecordFromDialog(unittest.TestCase):
         self.assertEqual(record["auth_methods"][0]["storage"], "vault1")
     
     def test_validation_refusal_on_error(self):
-        # Try to create record with invalid method (sso without via)
+        """An invalid via is re-asked; the method is added only with a valid existing ID."""
+        # Create an existing record so that a valid via is available
+        from catalogtool.records import assemble_record_for_write, dump_yaml
+        from catalogtool.store import write_file_atomic
+        existing = {
+            "schema_version": 1,
+            "id": "gmail-m3q9",
+            "title": "Gmail",
+            "service": "gmail",
+            "status": "active",
+            "criticality": "trivial",
+            "created": "2024-03-01",
+            "auth_methods": [{"type": "password", "storage": "vault3"}],
+            "recovery": [],
+            "notes": "",
+        }
+        write_file_atomic(self.catalog_dir, "gmail-m3q9.yaml",
+                          dump_yaml(assemble_record_for_write(existing)))
+        
         inputs = [
             "test",
-            "", "", "trivial", "", "",
-            "sso",      # auth method type
-            "",         # via (empty - invalid)
-            "",         # end loop
-            "n",        # no recovery
-            "y",        # confirm
+            "", "3", "",
+            "2",                  # auth method type: sso
+            "",                   # factor (default first)
+            "",                   # role (default main)
+            "not-an-id",          # via: invalid format -> re-asked
+            "nonexistent-a1b2",   # via: valid format but missing -> re-asked
+            "gmail-m3q9",         # via: valid -> accepted
+            "",                   # end loop
+            "n",                  # no recovery
+            "y",                  # confirm
         ]
         provider = iter(inputs)
         def input_func(prompt):
             return next(provider)
         
-        # The loop should re-prompt for via, not fail
-        # But if we force invalid input, it should eventually fail or re-prompt
-        # This test verifies the validation works
         record = build_record_from_dialog(self.catalog_dir, no_input=False, test_inputs=inputs)
-        # The method should not be added because validation fails
-        self.assertEqual(len(record["auth_methods"]), 0)
+        self.assertEqual(len(record["auth_methods"]), 1)
+        self.assertEqual(record["auth_methods"][0]["via"], "gmail-m3q9")
+        self.assertEqual(record["auth_methods"][0]["factor"], "first")
+        self.assertEqual(record["auth_methods"][0]["role"], "main")
 
 
 if __name__ == "__main__":

@@ -15,7 +15,8 @@ SCHEMA_VERSION = 1
 VALID_STATUSES = {"active", "archived"}
 VALID_CRITICALITIES = {"critical", "useful", "trivial"}
 VALID_STORAGE = {"vault1", "vault2", "vault3"}
-VALID_ROLES = {"first", "second"}
+VALID_FACTORS = {"first", "second"}
+VALID_ROLES = {"main", "alternative"}
 
 # ID format: slug + 4 chars from alphabet (no i, l, o, 0, 1)
 ID_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
@@ -33,20 +34,21 @@ CRITICALITY_TO_STORAGE = {
 # Type tables
 # =============================================================================
 
-# Auth method types and their required bindings
+# Auth method types and their required bindings, default factors
 AUTH_METHOD_TYPES = {
-    "password": {"required_binding": "storage", "default_role": "first"},
-    "sso": {"required_binding": "via", "default_role": "first"},
-    "passkey": {"required_binding": "storage_or_label", "default_role": "first"},
-    "totp": {"required_binding": "storage", "default_role": "second"},
-    "sms": {"required_binding": "label", "default_role": "second"},
-    "code_delivery": {"required_binding": "via", "default_role": "second"},
-    "hardware_key": {"required_binding": "storage_or_label", "default_role": "second"},
-    "other": {"required_binding": "note", "default_role": None},
+    "password": {"required_binding": "storage", "default_factor": "first"},
+    "sso": {"required_binding": "via", "default_factor": "first"},
+    "passkey": {"required_binding": "storage_or_label", "default_factor": "first"},
+    "totp": {"required_binding": "storage", "default_factor": "second"},
+    "sms": {"required_binding": "label", "default_factor": "second"},
+    "code_delivery": {"required_binding": "via", "default_factor": "second"},
+    "hardware_key": {"required_binding": "label", "default_factor": "second"},
+    "other": {"required_binding": "note", "default_factor": None},
 }
 
 RECOVERY_METHOD_TYPES = {
     "account_recovery": {"required_binding": "via"},
+    "sms": {"required_binding": "label"},
     "recovery_codes": {"required_binding": "storage"},
     "other": {"required_binding": "note"},
 }
@@ -55,18 +57,18 @@ ALL_METHOD_TYPES = {**AUTH_METHOD_TYPES, **RECOVERY_METHOD_TYPES}
 
 # Fields allowed in methods (common to both sections)
 METHOD_FIELDS = {
-    "type", "storage", "via", "label", "note",
-    "rotation_days", "rotated", "role", "required"
+    "type", "factor", "role", "storage", "via", "label", "note",
+    "rotation_days", "rotated"
 }
 
 # Fields only allowed in auth_methods
-AUTH_ONLY_FIELDS = {"role", "required"}
+AUTH_ONLY_FIELDS = {"factor", "role"}
 
-# Top-level fields
+# Top-level fields (no description, ext)
 TOP_LEVEL_FIELDS = {
     "schema_version", "id", "title", "service", "kind", "status",
-    "criticality", "created", "description", "auth_methods", "recovery",
-    "archive", "notes", "ext"
+    "criticality", "created", "auth_methods", "recovery",
+    "archive", "notes"
 }
 
 # Required top-level fields
@@ -74,6 +76,18 @@ REQUIRED_TOP_LEVEL = {
     "schema_version", "id", "title", "service", "status",
     "criticality", "created", "auth_methods"
 }
+
+# Key order when writing top-level fields
+TOP_LEVEL_KEY_ORDER = [
+    "schema_version", "id", "title", "service", "kind", "status",
+    "criticality", "created", "auth_methods", "recovery", "archive", "notes"
+]
+
+# Key order when writing method fields
+METHOD_KEY_ORDER = [
+    "type", "factor", "role", "storage", "via", "label", "note",
+    "rotation_days", "rotated"
+]
 
 # =============================================================================
 # Date normalization
@@ -174,13 +188,13 @@ def default_storage_for_criticality(criticality: str) -> str:
 
 
 # =============================================================================
-# Default role for auth method type
+# Default factor for auth method type
 # =============================================================================
 
-def default_role_for_auth_type(method_type: str) -> Optional[str]:
-    """Get default role for an auth method type."""
+def default_factor_for_auth_type(method_type: str) -> Optional[str]:
+    """Get default factor for an auth method type."""
     info = AUTH_METHOD_TYPES.get(method_type)
-    return info["default_role"] if info else None
+    return info["default_factor"] if info else None
 
 
 # =============================================================================
@@ -258,6 +272,15 @@ def validate_rotation_days(value: Any) -> bool:
 
 
 # =============================================================================
+# Validate factor
+# =============================================================================
+
+def validate_factor(value: str) -> bool:
+    """Check if factor is valid."""
+    return value in VALID_FACTORS
+
+
+# =============================================================================
 # Validate role
 # =============================================================================
 
@@ -266,10 +289,91 @@ def validate_role(value: str) -> bool:
     return value in VALID_ROLES
 
 
-# =============================================================================
-# Validate required (bool)
-# =============================================================================
+# Alias for backward compatibility
+def default_role_for_auth_type(method_type: str) -> Optional[str]:
+    """Get default factor for an auth method type (alias for default_factor_for_auth_type)."""
+    return default_factor_for_auth_type(method_type)
+
 
 def validate_required(value: Any) -> bool:
-    """Check if required is a boolean."""
+    """Check if required is a boolean (kept for backward compatibility)."""
     return isinstance(value, bool)
+
+
+# =============================================================================
+# Numbering tables for dialog (fixed, never renumbered)
+# =============================================================================
+
+# Auth method types numbering
+AUTH_TYPE_NUMBERS = [
+    "password", "sso", "passkey", "totp", "sms", "code_delivery", "hardware_key", "other"
+]
+
+# Recovery method types numbering
+RECOVERY_TYPE_NUMBERS = [
+    "account_recovery", "sms", "recovery_codes", "other"
+]
+
+# Vaults numbering
+VAULT_NUMBERS = ["vault1", "vault2", "vault3"]
+
+# Criticality numbering
+CRITICALITY_NUMBERS = ["critical", "useful", "trivial"]
+
+# Factor numbering
+FACTOR_NUMBERS = ["first", "second"]
+
+# Role numbering
+ROLE_NUMBERS = ["main", "alternative"]
+
+
+def get_numbered_choice(input_func, prompt: str, choices: List[str], default: Optional[str] = None) -> str:
+    """
+    Generic numbered menu helper.
+    Shows numbered list, accepts only digits from the list.
+    Default shown in brackets and accepted by empty Enter.
+    Invalid input is rejected and re-asked.
+    """
+    while True:
+        print(prompt)
+        for i, choice in enumerate(choices, 1):
+            print(f"  {i}. {choice}")
+        
+        display_prompt = "Выбор"
+        if default:
+            display_prompt += f" [{default}]"
+        display_prompt += ": "
+        
+        value = input_func(display_prompt).strip()
+        
+        if not value and default is not None:
+            return default
+        
+        # Only accept digits
+        if value.isdigit():
+            idx = int(value) - 1
+            if 0 <= idx < len(choices):
+                return choices[idx]
+        
+        print(f"Ошибка: введите номер от 1 до {len(choices)}")
+
+
+def get_numbered_choice_no_default(input_func, prompt: str, choices: List[str]) -> str:
+    """
+    Numbered menu helper without default (empty Enter not accepted).
+    """
+    while True:
+        print(prompt)
+        for i, choice in enumerate(choices, 1):
+            print(f"  {i}. {choice}")
+        
+        display_prompt = "Выбор: "
+        
+        value = input_func(display_prompt).strip()
+        
+        if value.isdigit():
+            idx = int(value) - 1
+            if 0 <= idx < len(choices):
+                return choices[idx]
+        
+        print(f"Ошибка: введите номер от 1 до {len(choices)}")

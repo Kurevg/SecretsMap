@@ -8,7 +8,8 @@ from pathlib import Path
 
 from catalogtool.records import (
     load_yaml, normalize_record_dates, load_record, load_all_records,
-    assemble_record_for_write, dump_yaml, DuplicateKeyError
+    assemble_record_for_write, dump_yaml, apply_defaults_on_read,
+    order_record_for_write, DuplicateKeyError
 )
 from catalogtool.store import write_file_atomic
 
@@ -220,6 +221,129 @@ class TestDumpYAML(unittest.TestCase):
         yaml_str = dump_yaml(record)
         # In Python 3.7+, dict preserves insertion order
         self.assertTrue(yaml_str.index("z:") < yaml_str.index("a:"))
+
+
+class TestApplyDefaultsOnRead(unittest.TestCase):
+    """C07: defaults for absent factor/role on read; nothing is written back."""
+    
+    def test_role_defaults_to_main(self):
+        record = {"auth_methods": [{"type": "password", "storage": "vault1"}]}
+        result = apply_defaults_on_read(record)
+        self.assertEqual(result["auth_methods"][0]["role"], "main")
+        # The original record is not modified
+        self.assertNotIn("role", record["auth_methods"][0])
+    
+    def test_factor_defaults_from_type_table(self):
+        record = {"auth_methods": [
+            {"type": "password", "storage": "vault1"},
+            {"type": "totp", "storage": "vault1"},
+            {"type": "sms", "label": "phone-main"},
+        ]}
+        result = apply_defaults_on_read(record)
+        self.assertEqual(result["auth_methods"][0]["factor"], "first")
+        self.assertEqual(result["auth_methods"][1]["factor"], "second")
+        self.assertEqual(result["auth_methods"][2]["factor"], "second")
+    
+    def test_factor_undefined_for_other(self):
+        record = {"auth_methods": [{"type": "other", "note": "x"}]}
+        result = apply_defaults_on_read(record)
+        # No error and no warning: the factor stays undefined (None)
+        self.assertIsNone(result["auth_methods"][0]["factor"])
+    
+    def test_explicit_values_are_kept(self):
+        record = {"auth_methods": [{"type": "password", "factor": "second", "role": "alternative",
+                                    "storage": "vault1"}]}
+        result = apply_defaults_on_read(record)
+        self.assertEqual(result["auth_methods"][0]["factor"], "second")
+        self.assertEqual(result["auth_methods"][0]["role"], "alternative")
+    
+    def test_recovery_is_not_touched(self):
+        record = {"recovery": [{"type": "recovery_codes", "storage": "vault1"}]}
+        result = apply_defaults_on_read(record)
+        self.assertNotIn("factor", result["recovery"][0])
+        self.assertNotIn("role", result["recovery"][0])
+
+
+class TestOrderRecordForWrite(unittest.TestCase):
+    """C02/C14: key order when writing files."""
+    
+    def test_top_level_key_order(self):
+        record = {
+            "notes": "", "recovery": [], "auth_methods": [], "created": "2024-03-01",
+            "criticality": "critical", "status": "active", "kind": "bank",
+            "service": "examplebank", "title": "Main bank", "id": "bank-x7k2",
+            "schema_version": 1,
+        }
+        result = order_record_for_write(record)
+        self.assertEqual(list(result.keys()),
+                         ["schema_version", "id", "title", "service", "kind", "status",
+                          "criticality", "created", "auth_methods", "recovery", "notes"])
+    
+    def test_method_key_order(self):
+        record = {
+            "auth_methods": [{
+                "rotated": "2025-06-01", "rotation_days": 365, "note": "n",
+                "label": "pw-a", "via": "gmail-m3q9", "storage": "vault1",
+                "role": "main", "factor": "first", "type": "password",
+            }],
+        }
+        result = order_record_for_write(record)
+        self.assertEqual(list(result["auth_methods"][0].keys()),
+                         ["type", "factor", "role", "storage", "via", "label", "note",
+                          "rotation_days", "rotated"])
+    
+    def test_recovery_key_order(self):
+        record = {"recovery": [{"storage": "vault1", "type": "recovery_codes"}]}
+        result = order_record_for_write(record)
+        self.assertEqual(list(result["recovery"][0].keys()), ["type", "storage"])
+    
+    def test_assemble_writes_recovery_empty_list(self):
+        record = {"schema_version": 1, "id": "test-a1b2"}
+        result = assemble_record_for_write(record)
+        self.assertEqual(result["recovery"], [])
+    
+    def test_assemble_never_emits_description_or_ext(self):
+        record = {
+            "schema_version": 1, "id": "test-a1b2", "description": "x", "ext": {"a": 1},
+            "auth_methods": [{"type": "password", "storage": "vault1", "required": True}],
+        }
+        result = assemble_record_for_write(record)
+        self.assertNotIn("description", result)
+        self.assertNotIn("ext", result)
+        self.assertNotIn("required", result["auth_methods"][0])
+    
+    def test_round_trip(self):
+        """C14: write and read back gives the same record."""
+        record = {
+            "schema_version": 1,
+            "id": "bank-x7k2",
+            "title": "Main bank",
+            "service": "examplebank",
+            "kind": "bank",
+            "status": "active",
+            "criticality": "critical",
+            "created": "2024-03-01",
+            "auth_methods": [
+                {"type": "password", "factor": "first", "role": "main", "storage": "vault1",
+                 "label": "pw-a", "rotation_days": 365, "rotated": "2025-06-01"},
+                {"type": "sso", "factor": "first", "role": "alternative", "via": "gmail-m3q9"},
+                {"type": "sms", "factor": "second", "role": "alternative", "label": "phone-main"},
+            ],
+            "recovery": [
+                {"type": "account_recovery", "via": "gmail-m3q9"},
+                {"type": "sms", "label": "phone-main"},
+            ],
+            "notes": "",
+        }
+        content = dump_yaml(assemble_record_for_write(record))
+        restored = load_yaml(content)
+        self.assertEqual(restored, record)
+        # Key order of the written file
+        top_keys = [ln.split(":")[0] for ln in content.split("\n")
+                    if ln and not ln.startswith(" ") and not ln.startswith("-")]
+        self.assertEqual(top_keys,
+                         ["schema_version", "id", "title", "service", "kind", "status",
+                          "criticality", "created", "auth_methods", "recovery", "notes"])
 
 
 if __name__ == "__main__":

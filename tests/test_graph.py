@@ -25,8 +25,7 @@ def create_valid_record(record_id: str = None, **overrides) -> dict:
         "created": "2024-03-01",
         "auth_methods": [{"type": "password", "storage": "vault3"}],
         "recovery": [],
-        "notes": "",
-        "ext": {}
+        "notes": ""
     }
     record.update(overrides)
     return record
@@ -111,7 +110,8 @@ class TestFindSharedLabels(unittest.TestCase):
         }
         shared = find_shared_labels(records, "a-a1b2")
         self.assertEqual(len(shared), 1)
-        self.assertEqual(shared[0], ("password", "pw-a", "b-c3d4"))
+        self.assertEqual(shared[0], ("pw-a", "b-c3d4", "auth_methods", "password",
+                                      "auth_methods", "password"))
 
     def test_find_shared_labels_none(self):
         records = {
@@ -128,17 +128,42 @@ class TestFindSharedLabels(unittest.TestCase):
         }
         shared = find_shared_labels(records, "a-a1b2")
         self.assertEqual(len(shared), 1)
-        self.assertEqual(shared[0], ("recovery_codes", "rc-a", "b-c3d4"))
+        self.assertEqual(shared[0], ("rc-a", "b-c3d4", "recovery", "recovery_codes",
+                                      "recovery", "recovery_codes"))
 
     def test_find_shared_labels_cross_section(self):
-        # Labels are compared by (type, label) pair, so different types don't match
-        # This test verifies that cross-section labels with same name but different type are NOT shared
+        # Labels are compared by value only, so different types/sections DO match
         records = {
             "a-a1b2": create_valid_record("a-a1b2", auth_methods=[{"type": "password", "storage": "vault3", "label": "shared-label"}]),
             "b-c3d4": create_valid_record("b-c3d4", recovery=[{"type": "recovery_codes", "storage": "vault3", "label": "shared-label"}]),
         }
         shared = find_shared_labels(records, "a-a1b2")
-        self.assertEqual(len(shared), 0)  # Different types, so not shared
+        self.assertEqual(len(shared), 1)
+        self.assertEqual(shared[0], ("shared-label", "b-c3d4", "recovery", "recovery_codes",
+                                      "auth_methods", "password"))
+
+    def test_find_shared_labels_cross_type(self):
+        # Same label value, different method types -> shared
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2", auth_methods=[{"type": "sms", "label": "phone-main"}]),
+            "b-c3d4": create_valid_record("b-c3d4", auth_methods=[{"type": "passkey", "label": "phone-main"}]),
+        }
+        shared = find_shared_labels(records, "a-a1b2")
+        self.assertEqual(len(shared), 1)
+        self.assertEqual(shared[0], ("phone-main", "b-c3d4", "auth_methods", "passkey",
+                                      "auth_methods", "sms"))
+
+    def test_find_shared_labels_same_record_not_reported(self):
+        # A record with the same label in two methods is not reported against itself
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2", auth_methods=[
+                {"type": "sms", "label": "phone-main"},
+                {"type": "hardware_key", "label": "phone-main"},
+            ]),
+            "b-c3d4": create_valid_record("b-c3d4"),
+        }
+        shared = find_shared_labels(records, "a-a1b2")
+        self.assertEqual(len(shared), 0)
 
 
 class TestFilterRecords(unittest.TestCase):
@@ -146,13 +171,13 @@ class TestFilterRecords(unittest.TestCase):
         self.records = {
             "a-a1b2": create_valid_record("a-a1b2", title="Alpha", service="alpha", kind="email", criticality="critical", status="active",
                 auth_methods=[{"type": "password", "storage": "vault1", "label": "pw-a"}],
-                description="Alpha description", notes="Alpha notes"),
+                notes="Alpha notes"),
             "b-c3d4": create_valid_record("b-c3d4", title="Beta", service="beta", kind="bank", criticality="useful", status="active",
                 auth_methods=[{"type": "totp", "storage": "vault2"}],
-                description="Beta description", notes="Beta notes"),
+                notes="Beta notes"),
             "c-e5f6": create_valid_record("c-e5f6", title="Gamma", service="gamma", kind="email", criticality="trivial", status="archived",
                 auth_methods=[{"type": "password", "storage": "vault3", "label": "pw-c"}],
-                description="Gamma description", notes="Gamma notes"),
+                notes="Gamma notes"),
         }
 
     def test_filter_by_status(self):
@@ -180,18 +205,48 @@ class TestFilterRecords(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["id"], "a-a1b2")
         
+        # description is no longer a searched field
         results = filter_records(self.records, text="description")
-        self.assertEqual(len(results), 3)
+        self.assertEqual(len(results), 0)
+        
+        # notes is a searched field
+        results = filter_records(self.records, text="Beta notes")
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["id"], "b-c3d4")
 
     def test_filter_by_method_type(self):
         results = filter_records(self.records, method_type="password")
         self.assertEqual(len(results), 2)
         self.assertEqual({r["id"] for r in results}, {"a-a1b2", "c-e5f6"})
+        # per-method output carries section and type
+        for r in results:
+            self.assertEqual(r["section"], "auth_methods")
+            self.assertEqual(r["method_type"], "password")
+
+    def test_filter_method_filters_must_match_same_method(self):
+        # label and storage are on different methods -> no match
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2", auth_methods=[
+                {"type": "password", "storage": "vault1"},
+                {"type": "sms", "label": "pw-a"},
+            ]),
+        }
+        results = filter_records(records, label="pw-a", storage="vault1")
+        self.assertEqual(len(results), 0)
+        
+        # both on the same method -> match
+        records["b-c3d4"] = create_valid_record("b-c3d4", auth_methods=[
+            {"type": "password", "storage": "vault1", "label": "pw-a"},
+        ])
+        results = filter_records(records, label="pw-a", storage="vault1")
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["id"], "b-c3d4")
 
     def test_filter_by_label(self):
         results = filter_records(self.records, label="pw-a")
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["id"], "a-a1b2")
+        self.assertEqual(results[0]["section"], "auth_methods")
 
     def test_filter_by_via(self):
         # Add a record with via
@@ -204,6 +259,19 @@ class TestFilterRecords(unittest.TestCase):
         results = filter_records(self.records, storage="vault1")
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["id"], "a-a1b2")
+
+    def test_filter_label_shared_across_sections(self):
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2", auth_methods=[
+                {"type": "sms", "label": "phone-main"},
+            ], recovery=[
+                {"type": "sms", "label": "phone-main"},
+            ]),
+        }
+        results = filter_records(records, label="phone-main")
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0]["section"], "auth_methods")
+        self.assertEqual(results[1]["section"], "recovery")
 
     def test_filter_combined_and(self):
         results = filter_records(self.records, status="active", criticality="critical")

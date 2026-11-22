@@ -80,7 +80,7 @@ class TestValidateRecord(unittest.TestCase):
         messages, _ = validate_catalog(self.catalog_dir)
         e01_messages = [m for m in messages if m.code == "E01"]
         self.assertEqual(len(e01_messages), 1)
-        self.assertIn("нечитаем", e01_messages[0].message)
+        self.assertIn("unreadable", e01_messages[0].message)
 
     def test_E02_schema_version(self):
         """E02: schema_version missing or not equal to 1."""
@@ -91,7 +91,7 @@ class TestValidateRecord(unittest.TestCase):
         messages, _ = validate_catalog(self.catalog_dir)
         e02 = [m for m in messages if m.code == "E02"]
         self.assertEqual(len(e02), 1)
-        self.assertIn("отсутствует", e02[0].message)
+        self.assertIn("is missing", e02[0].message)
         
         # Wrong value
         import shutil
@@ -103,7 +103,7 @@ class TestValidateRecord(unittest.TestCase):
         messages, _ = validate_catalog(self.catalog_dir)
         e02 = [m for m in messages if m.code == "E02"]
         self.assertEqual(len(e02), 1)
-        self.assertIn("равен 1", e02[0].message)
+        self.assertIn("must be equal to 1", e02[0].message)
 
     def test_E03_required_field_missing_or_wrong_type(self):
         """E03: Required field missing or wrong type."""
@@ -125,7 +125,7 @@ class TestValidateRecord(unittest.TestCase):
         messages, _ = validate_catalog(self.catalog_dir)
         e03 = [m for m in messages if m.code == "E03" and "auth_methods" in m.field]
         self.assertEqual(len(e03), 1)
-        self.assertIn("списком", e03[0].message)
+        self.assertIn("must be a list", e03[0].message)
 
     def test_E04_id_format_or_filename_mismatch(self):
         """E04: id does not match format or does not match file name."""
@@ -148,7 +148,7 @@ class TestValidateRecord(unittest.TestCase):
         content = dump_yaml(assemble_record_for_write(record))
         write_file_atomic(self.catalog_dir, "other-c3d4.yaml", content)
         messages, _ = validate_catalog(self.catalog_dir)
-        e04 = [m for m in messages if m.code == "E04" and "совпадает" in m.message]
+        e04 = [m for m in messages if m.code == "E04" and "does not match the file name" in m.message]
         self.assertEqual(len(e04), 1)
 
     def test_E05_duplicate_ids(self):
@@ -161,7 +161,7 @@ class TestValidateRecord(unittest.TestCase):
         messages, _ = validate_catalog(self.catalog_dir)
         e05 = [m for m in messages if m.code == "E05"]
         self.assertEqual(len(e05), 1)
-        self.assertIn("дубликат", e05[0].message)
+        self.assertIn("duplicate ID", e05[0].message)
 
     def test_E06_status_invalid_or_mismatch(self):
         """E06: status invalid or does not match file name suffix."""
@@ -181,7 +181,7 @@ class TestValidateRecord(unittest.TestCase):
         record["status"] = "archived"
         self.write_record(record)  # writes as .yaml (active)
         messages, _ = validate_catalog(self.catalog_dir)
-        e06 = [m for m in messages if m.code == "E06" and "соответствует" in m.message]
+        e06 = [m for m in messages if m.code == "E06" and "does not match the file suffix" in m.message]
         self.assertEqual(len(e06), 1)
 
     def test_E07_criticality_invalid(self):
@@ -192,7 +192,7 @@ class TestValidateRecord(unittest.TestCase):
         messages, _ = validate_catalog(self.catalog_dir)
         e07 = [m for m in messages if m.code == "E07"]
         self.assertEqual(len(e07), 1)
-        self.assertIn("недопустимая", e07[0].message)
+        self.assertIn("invalid criticality", e07[0].message)
 
     def test_E08_date_format(self):
         """E08: Date not in ISO format."""
@@ -234,7 +234,7 @@ class TestValidateRecord(unittest.TestCase):
         messages, _ = validate_catalog(self.catalog_dir)
         e09 = [m for m in messages if m.code == "E09"]
         self.assertEqual(len(e09), 1)
-        self.assertIn("неизвестный", e09[0].message)
+        self.assertIn("unknown method type", e09[0].message)
 
     def test_E10_required_binding_missing(self):
         """E10: Required binding for the type is missing."""
@@ -265,7 +265,7 @@ class TestValidateRecord(unittest.TestCase):
         record["auth_methods"] = [{"type": "passkey"}]
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        e10 = [m for m in messages if m.code == "E10" and "storage или label" in m.message]
+        e10 = [m for m in messages if m.code == "E10" and "storage or label" in m.message]
         self.assertEqual(len(e10), 1)
         
         # totp without storage
@@ -439,7 +439,7 @@ class TestValidateRecord(unittest.TestCase):
         record["auth_methods"] = [{"type": "sso", "via": "other-c3d4"}]
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        e12 = [m for m in messages if m.code == "E12" and "несуществующую" in m.message]
+        e12 = [m for m in messages if m.code == "E12" and "nonexistent record" in m.message]
         self.assertEqual(len(e12), 1)
         
         # Self reference
@@ -450,7 +450,7 @@ class TestValidateRecord(unittest.TestCase):
         record["auth_methods"] = [{"type": "sso", "via": "test-a1b2"}]
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        e12 = [m for m in messages if m.code == "E12" and "саму запись" in m.message]
+        e12 = [m for m in messages if m.code == "E12" and "the record itself" in m.message]
         self.assertEqual(len(e12), 1)
 
     def test_E13_archive_block(self):
@@ -460,7 +460,7 @@ class TestValidateRecord(unittest.TestCase):
         del record["archive"]
         self.write_record(record, is_archived=True)
         messages, _ = validate_catalog(self.catalog_dir)
-        e13 = [m for m in messages if m.code == "E13" and "должна иметь блок archive" in m.message]
+        e13 = [m for m in messages if m.code == "E13" and "must have an archive block" in m.message]
         self.assertEqual(len(e13), 1)
         
         # Archived with incomplete archive block (missing date)
@@ -482,7 +482,7 @@ class TestValidateRecord(unittest.TestCase):
         record["archive"] = {"date": "2024-03-01", "reason": "test"}
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        e13 = [m for m in messages if m.code == "E13" and "не должна" in m.message]
+        e13 = [m for m in messages if m.code == "E13" and "must not have an archive block" in m.message]
         self.assertEqual(len(e13), 1)
 
     def test_E14_wrong_optional_field_types(self):
@@ -547,7 +547,7 @@ class TestValidateRecord(unittest.TestCase):
         record["auth_methods"] = [{"type": "password", "storage": "vault3", "role": "third"}]
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        e14 = [m for m in messages if m.code == "E14" and "role" in m.field and "недопустимое" in m.message]
+        e14 = [m for m in messages if m.code == "E14" and "role" in m.field and "invalid role value" in m.message]
         self.assertEqual(len(e14), 1)
         
         # invalid factor value
@@ -558,7 +558,7 @@ class TestValidateRecord(unittest.TestCase):
         record["auth_methods"] = [{"type": "password", "storage": "vault3", "factor": "third"}]
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        e14 = [m for m in messages if m.code == "E14" and "factor" in m.field and "недопустимое" in m.message]
+        e14 = [m for m in messages if m.code == "E14" and "factor" in m.field and "invalid factor value" in m.message]
         self.assertEqual(len(e14), 1)
 
 
@@ -593,7 +593,7 @@ class TestWarnings(unittest.TestCase):
         record["unknown_field"] = "value"
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        w01 = [m for m in messages if m.code == "W01" and "верхнего уровня" in m.message]
+        w01 = [m for m in messages if m.code == "W01" and "unknown top-level field" in m.message]
         self.assertEqual(len(w01), 1)
         
         # Unknown field in method
@@ -604,7 +604,7 @@ class TestWarnings(unittest.TestCase):
         record["auth_methods"] = [{"type": "password", "storage": "vault3", "unknown_method_field": "value"}]
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        w01 = [m for m in messages if m.code == "W01" and "в методе" in m.message]
+        w01 = [m for m in messages if m.code == "W01" and "unknown field in method" in m.message]
         self.assertEqual(len(w01), 1)
         
         # Auth-only field in recovery
@@ -615,7 +615,7 @@ class TestWarnings(unittest.TestCase):
         record["recovery"] = [{"type": "recovery_codes", "storage": "vault3", "role": "main"}]
         self.write_record(record)
         messages, _ = validate_catalog(self.catalog_dir)
-        w01 = [m for m in messages if m.code == "W01" and "недопустимо в recovery" in m.message]
+        w01 = [m for m in messages if m.code == "W01" and "not allowed in recovery" in m.message]
         self.assertEqual(len(w01), 1)
 
     def test_W01_description_ext_required(self):
@@ -664,7 +664,7 @@ class TestWarnings(unittest.TestCase):
         messages, _ = validate_catalog(self.catalog_dir)
         w02 = [m for m in messages if m.code == "W02"]
         self.assertEqual(len(w02), 1)
-        self.assertIn("пуст", w02[0].message)
+        self.assertIn("is empty", w02[0].message)
 
     def test_W03_extra_files(self):
         """W03: Extra file in catalog (not matching pattern, including *.sync-conflict-*)."""
@@ -733,7 +733,7 @@ class TestWarnings(unittest.TestCase):
         record["auth_methods"] = [{"type": "password", "storage": "vault3"}]
         self.write_record(record, is_archived=True)
         messages, _ = validate_catalog(self.catalog_dir)
-        w07 = [m for m in messages if m.code == "W07" and "должен иметь rotated" in m.message]
+        w07 = [m for m in messages if m.code == "W07" and "must have rotated" in m.message]
         self.assertEqual(len(w07), 1)
         
         # rotated earlier than archive.date
@@ -745,7 +745,7 @@ class TestWarnings(unittest.TestCase):
         record["auth_methods"] = [{"type": "password", "storage": "vault3", "rotated": "2024-01-01"}]
         self.write_record(record, is_archived=True)
         messages, _ = validate_catalog(self.catalog_dir)
-        w07 = [m for m in messages if m.code == "W07" and "раньше" in m.message]
+        w07 = [m for m in messages if m.code == "W07" and "must not be earlier than" in m.message]
         self.assertEqual(len(w07), 1)
 
     def test_W08_archived_referenced_by_active(self):
@@ -760,7 +760,7 @@ class TestWarnings(unittest.TestCase):
         messages, _ = validate_catalog(self.catalog_dir)
         w08 = [m for m in messages if m.code == "W08"]
         self.assertEqual(len(w08), 1)
-        self.assertIn("ссылается", w08[0].message)
+        self.assertIn("referenced", w08[0].message)
         
         # References from archived records are allowed (no W08)
         import shutil

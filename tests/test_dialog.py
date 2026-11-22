@@ -63,42 +63,42 @@ class TestValidateMethodInput(unittest.TestCase):
     def test_password_missing_storage(self):
         method = {"type": "password"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("обязательно поле storage", errors[0])
+        self.assertIn("requires the storage field", errors[0])
     
     def test_sso_missing_via(self):
         method = {"type": "sso"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("обязательное поле via", errors[0])
+        self.assertIn("requires the via field", errors[0])
     
     def test_sso_invalid_via_format(self):
         method = {"type": "sso", "via": "not-an-id"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("формате ID", errors[0])
+        self.assertIn("ID format", errors[0])
     
     def test_sso_nonexistent_via(self):
         method = {"type": "sso", "via": "nonexistent-a1b2"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("несуществующую запись", errors[0])
+        self.assertIn("nonexistent record", errors[0])
     
     def test_sms_missing_label(self):
         method = {"type": "sms"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("обязательное поле label", errors[0])
+        self.assertIn("requires the label field", errors[0])
     
     def test_hardware_key_missing_label(self):
         method = {"type": "hardware_key"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("обязательное поле label", errors[0])
+        self.assertIn("requires the label field", errors[0])
     
     def test_hardware_key_with_storage(self):
         method = {"type": "hardware_key", "label": "yubikey-main", "storage": "vault1"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("storage недопустим", errors[0])
+        self.assertIn("not allowed for hardware_key", errors[0])
     
     def test_passkey_storage_or_label(self):
         method = {"type": "passkey"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("storage или label", errors[0])
+        self.assertIn("storage or label", errors[0])
         
         method = {"type": "passkey", "storage": "vault1"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
@@ -111,7 +111,7 @@ class TestValidateMethodInput(unittest.TestCase):
     def test_other_missing_note(self):
         method = {"type": "other"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("обязательное поле note", errors[0])
+        self.assertIn("requires the note field", errors[0])
     
     def test_recovery_account_recovery_via(self):
         method = {"type": "account_recovery", "via": "gmail-m3q9"}
@@ -125,7 +125,7 @@ class TestValidateMethodInput(unittest.TestCase):
         
         method = {"type": "sms"}
         errors = validate_method_input(method, "recovery", self.existing_ids)
-        self.assertIn("обязательное поле label", errors[0])
+        self.assertIn("requires the label field", errors[0])
     
     def test_recovery_recovery_codes_storage(self):
         method = {"type": "recovery_codes", "storage": "vault1"}
@@ -140,32 +140,32 @@ class TestValidateMethodInput(unittest.TestCase):
     def test_rotation_days_without_storage(self):
         method = {"type": "sso", "via": "gmail-m3q9", "rotation_days": 365}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("только для методов с storage", errors[0])
+        self.assertIn("only allowed for methods with storage", errors[0])
     
     def test_rotated_without_storage(self):
         method = {"type": "sso", "via": "gmail-m3q9", "rotated": "2024-03-01"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("только для методов с storage", errors[0])
+        self.assertIn("only allowed for methods with storage", errors[0])
     
     def test_role_in_recovery(self):
         method = {"type": "recovery_codes", "storage": "vault1", "role": "main"}
         errors = validate_method_input(method, "recovery", self.existing_ids)
-        self.assertIn("только в auth_methods", errors[0])
+        self.assertIn("only allowed in auth_methods", errors[0])
     
     def test_factor_in_recovery(self):
         method = {"type": "recovery_codes", "storage": "vault1", "factor": "first"}
         errors = validate_method_input(method, "recovery", self.existing_ids)
-        self.assertIn("только в auth_methods", errors[0])
+        self.assertIn("only allowed in auth_methods", errors[0])
     
     def test_invalid_factor(self):
         method = {"type": "password", "storage": "vault1", "factor": "third"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("Недопустимое значение factor", errors[0])
+        self.assertIn("Invalid factor value", errors[0])
     
     def test_invalid_role(self):
         method = {"type": "password", "storage": "vault1", "role": "third"}
         errors = validate_method_input(method, "auth_methods", self.existing_ids)
-        self.assertIn("Недопустимое значение role", errors[0])
+        self.assertIn("Invalid role value", errors[0])
 
 
 class TestNumberedMenus(unittest.TestCase):
@@ -190,52 +190,52 @@ class TestNumberedMenus(unittest.TestCase):
     
     def test_menu_accepts_valid_digit(self):
         input_func = self.make_provider(["3"])
-        result = prompt_numbered_menu(input_func, "Выбор:", AUTH_TYPE_NUMBERS)
+        result = prompt_numbered_menu(input_func, "Choice:", AUTH_TYPE_NUMBERS)
         self.assertEqual(result, "passkey")
     
     def test_menu_rejects_out_of_range_digit(self):
         input_func = self.make_provider(["9", "1"])
-        result = prompt_numbered_menu(input_func, "Выбор:", AUTH_TYPE_NUMBERS)
+        result = prompt_numbered_menu(input_func, "Choice:", AUTH_TYPE_NUMBERS)
         self.assertEqual(result, "password")
     
     def test_menu_rejects_non_digit_text(self):
         input_func = self.make_provider(["password", "2"])
-        result = prompt_numbered_menu(input_func, "Выбор:", AUTH_TYPE_NUMBERS)
+        result = prompt_numbered_menu(input_func, "Choice:", AUTH_TYPE_NUMBERS)
         self.assertEqual(result, "sso")
     
     def test_menu_default_accepted_by_empty_enter(self):
         input_func = self.make_provider([""])
-        result = prompt_numbered_menu(input_func, "Выбор:", VAULT_NUMBERS, default="vault2")
+        result = prompt_numbered_menu(input_func, "Choice:", VAULT_NUMBERS, default="vault2")
         self.assertEqual(result, "vault2")
     
     def test_menu_without_default_rejects_empty_enter(self):
         input_func = self.make_provider(["", "2"])
-        result = prompt_numbered_menu(input_func, "Выбор:", CRITICALITY_NUMBERS, default=None)
+        result = prompt_numbered_menu(input_func, "Choice:", CRITICALITY_NUMBERS, default=None)
         self.assertEqual(result, "useful")
     
     def test_criticality_menu_numbers(self):
         input_func = self.make_provider(["1"])
-        result = prompt_numbered_menu(input_func, "Критичность:", CRITICALITY_NUMBERS)
+        result = prompt_numbered_menu(input_func, "Criticality:", CRITICALITY_NUMBERS)
         self.assertEqual(result, "critical")
     
     def test_factor_menu_numbers(self):
         input_func = self.make_provider(["2"])
-        result = prompt_numbered_menu(input_func, "Фактор:", FACTOR_NUMBERS)
+        result = prompt_numbered_menu(input_func, "Factor:", FACTOR_NUMBERS)
         self.assertEqual(result, "second")
     
     def test_role_menu_numbers(self):
         input_func = self.make_provider(["2"])
-        result = prompt_numbered_menu(input_func, "Роль:", ROLE_NUMBERS)
+        result = prompt_numbered_menu(input_func, "Role:", ROLE_NUMBERS)
         self.assertEqual(result, "alternative")
     
     def test_vault_menu_numbers(self):
         input_func = self.make_provider(["3"])
-        result = prompt_numbered_menu(input_func, "Хранилище:", VAULT_NUMBERS)
+        result = prompt_numbered_menu(input_func, "Storage:", VAULT_NUMBERS)
         self.assertEqual(result, "vault3")
     
     def test_recovery_type_menu_numbers(self):
         input_func = self.make_provider(["2"])
-        result = prompt_numbered_menu(input_func, "Тип:", RECOVERY_TYPE_NUMBERS)
+        result = prompt_numbered_menu(input_func, "Type:", RECOVERY_TYPE_NUMBERS)
         self.assertEqual(result, "sms")
 
 
@@ -247,7 +247,7 @@ class TestPromptHelpers(unittest.TestCase):
             return next(provider)
         
         def validator(v):
-            return [] if v else ["не может быть пустым"]
+            return [] if v else ["must not be empty"]
         
         result = prompt_with_validation(input_func, "Test", validator, default="default")
         self.assertEqual(result, "default")
@@ -815,7 +815,7 @@ class TestBuildRecordFromDialog(unittest.TestCase):
         
         with self.assertRaises(DialogError) as cm:
             build_record_from_dialog(self.catalog_dir, no_input=False, test_inputs=inputs)
-        self.assertIn("отменено", str(cm.exception))
+        self.assertIn("cancelled", str(cm.exception))
     
     def test_default_storage_from_criticality(self):
         inputs = [

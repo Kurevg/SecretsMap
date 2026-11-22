@@ -70,7 +70,7 @@ class TestArchiveCommand(unittest.TestCase):
             reason="test reason", neutralized=True, no_input=True
         )
         self.assertEqual(code, 0)
-        self.assertIn("Запись архивирована", output)
+        self.assertIn("Record archived", output)
         
         # Check archived file exists
         archived_file = self.catalog_dir / "test-a1b2.archived.yaml"
@@ -86,7 +86,7 @@ class TestArchiveCommand(unittest.TestCase):
         self.assertEqual(archived_record["status"], "archived")
         self.assertEqual(archived_record["criticality"], "trivial")
         self.assertIn("test reason", archived_record["archive"]["reason"])
-        self.assertIn("(прежняя критичность: critical)", archived_record["archive"]["reason"])
+        self.assertIn("(previous criticality: critical)", archived_record["archive"]["reason"])
         
         # Check neutralized: storage -> vault3, password label removed, rotated = today
         for m in archived_record["auth_methods"]:
@@ -128,7 +128,7 @@ class TestArchiveCommand(unittest.TestCase):
         self.assertEqual(len(w07), 1)
 
     def test_archive_reason_suffix_exact_text(self):
-        """C17: the reason suffix is the literal Russian text."""
+        """C17: the reason suffix is the literal English text."""
         record = self.create_active_record("test-a1b2", criticality="useful")
         self.write_record(record)
         
@@ -141,7 +141,7 @@ class TestArchiveCommand(unittest.TestCase):
         messages, records = validate_catalog(self.catalog_dir)
         archived_record = records["test-a1b2"]
         self.assertEqual(archived_record["archive"]["reason"],
-                         "test reason (прежняя критичность: useful)")
+                         "test reason (previous criticality: useful)")
 
     def test_archive_reason_no_suffix_for_trivial(self):
         """C17: no suffix when the previous criticality was trivial."""
@@ -199,7 +199,7 @@ class TestArchiveCommand(unittest.TestCase):
             reason="test", neutralized=True, no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("уже архивирована", error)
+        self.assertIn("already archived", error)
     
     def test_archive_not_found(self):
         """Test archive refuses non-existent record."""
@@ -208,7 +208,7 @@ class TestArchiveCommand(unittest.TestCase):
             reason="test", neutralized=True, no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("не найдена", error)
+        self.assertIn("not found", error)
     
     def test_archive_unreadable(self):
         """Test archive refuses unreadable record."""
@@ -221,7 +221,7 @@ class TestArchiveCommand(unittest.TestCase):
             reason="test", neutralized=True, no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("нечитаема", error)
+        self.assertIn("unreadable", error)
     
     def test_archive_no_input_requires_reason(self):
         """Test --no-input requires --reason."""
@@ -233,7 +233,7 @@ class TestArchiveCommand(unittest.TestCase):
             neutralized=True, no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("обязательна", error)
+        self.assertIn("is required", error)
     
     def test_archive_atomicity(self):
         """Test atomicity: if interrupted between write and delete, E05 detects duplicate."""
@@ -304,7 +304,7 @@ class TestDeleteCommand(unittest.TestCase):
             confirm_id="test-a1b2", no_input=True
         )
         self.assertEqual(code, 0)
-        self.assertIn("Запись удалена", output)
+        self.assertIn("Record deleted", output)
         
         # Check file deleted
         active_file = self.catalog_dir / "test-a1b2.yaml"
@@ -326,7 +326,7 @@ class TestDeleteCommand(unittest.TestCase):
             confirm_id="target-a1b2", no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("ссылается", error)
+        self.assertIn("referenced", error)
         self.assertIn("ref-c3d4", error)
     
     def test_delete_refused_on_reference_recovery(self):
@@ -343,7 +343,7 @@ class TestDeleteCommand(unittest.TestCase):
             confirm_id="target-a1b2", no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("ссылается", error)
+        self.assertIn("referenced", error)
     
     def test_delete_refused_on_reference_from_archived(self):
         """Test delete refuses when referenced from archived record."""
@@ -362,7 +362,7 @@ class TestDeleteCommand(unittest.TestCase):
             confirm_id="target-a1b2", no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("ссылается", error)
+        self.assertIn("referenced", error)
     
     def test_delete_refused_on_unreadable_files(self):
         """Test delete refuses when catalog has unreadable files."""
@@ -378,7 +378,7 @@ class TestDeleteCommand(unittest.TestCase):
             confirm_id="test-a1b2", no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("нечитаемые файлы", error)
+        self.assertIn("unreadable files", error)
     
     def test_delete_shared_labels_info(self):
         """Test delete shows shared labels info."""
@@ -395,7 +395,7 @@ class TestDeleteCommand(unittest.TestCase):
             confirm_id="test-a1b2", no_input=True
         )
         self.assertEqual(code, 0)
-        self.assertIn("Общие метки", output)
+        self.assertIn("Labels shared with other records", output)
         self.assertIn("shared-pw", output)
 
     def test_delete_shared_labels_across_sections_and_types(self):
@@ -414,7 +414,7 @@ class TestDeleteCommand(unittest.TestCase):
             confirm_id="test-a1b2", no_input=True
         )
         self.assertEqual(code, 0)
-        self.assertIn("Общие метки", output)
+        self.assertIn("Labels shared with other records", output)
         self.assertIn("phone-main", output)
         self.assertIn("other-c3d4", output)
         self.assertIn("auth_methods", output)
@@ -455,7 +455,7 @@ class TestDeleteCommand(unittest.TestCase):
             no_input=True  # No --confirm
         )
         self.assertEqual(code, 1)
-        self.assertIn("Подтверждение обязательно", error)
+        self.assertIn("Confirmation is required", error)
     
     def test_delete_wrong_confirm_id(self):
         """Test delete fails with wrong --confirm ID."""
@@ -467,7 +467,7 @@ class TestDeleteCommand(unittest.TestCase):
             confirm_id="wrong-id", no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("не совпадает", error)
+        self.assertIn("does not match", error)
     
     def test_delete_archived_record(self):
         """Test delete works on archived records."""
@@ -482,7 +482,7 @@ class TestDeleteCommand(unittest.TestCase):
             confirm_id="test-a1b2", no_input=True
         )
         self.assertEqual(code, 0)
-        self.assertIn("Запись удалена", output)
+        self.assertIn("Record deleted", output)
         
         archived_file = self.catalog_dir / "test-a1b2.archived.yaml"
         self.assertFalse(archived_file.exists())

@@ -339,7 +339,7 @@ def get_numbered_choice(input_func, prompt: str, choices: List[str], default: Op
         for i, choice in enumerate(choices, 1):
             print(f"  {i}. {choice}")
         
-        display_prompt = "Выбор"
+        display_prompt = "Choice"
         if default:
             display_prompt += f" [{default}]"
         display_prompt += ": "
@@ -355,7 +355,7 @@ def get_numbered_choice(input_func, prompt: str, choices: List[str], default: Op
             if 0 <= idx < len(choices):
                 return choices[idx]
         
-        print(f"Ошибка: введите номер от 1 до {len(choices)}")
+        print(f"Error: enter a number from 1 to {len(choices)}")
 
 
 def get_numbered_choice_no_default(input_func, prompt: str, choices: List[str]) -> str:
@@ -367,7 +367,7 @@ def get_numbered_choice_no_default(input_func, prompt: str, choices: List[str]) 
         for i, choice in enumerate(choices, 1):
             print(f"  {i}. {choice}")
         
-        display_prompt = "Выбор: "
+        display_prompt = "Choice: "
         
         value = input_func(display_prompt).strip()
         
@@ -376,4 +376,4 @@ def get_numbered_choice_no_default(input_func, prompt: str, choices: List[str]) 
             if 0 <= idx < len(choices):
                 return choices[idx]
         
-        print(f"Ошибка: введите номер от 1 до {len(choices)}")
+        print(f"Error: enter a number from 1 to {len(choices)}")

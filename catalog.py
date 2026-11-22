@@ -22,64 +22,64 @@ def create_parser() -> argparse.ArgumentParser:
     """Create argument parser."""
     parser = argparse.ArgumentParser(
         prog="catalog",
-        description="Account Catalog - управление записями об аккаунтах",
+        description="Account Catalog - account record management",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "--catalog", "-c",
-        help="Путь к каталогу данных",
+        help="Path to the data catalog",
         metavar="PATH"
     )
     parser.add_argument(
         "--no-input", "-n",
         action="store_true",
-        help="Отключить интерактивный ввод"
+        help="Disable interactive input"
     )
     
-    subparsers = parser.add_subparsers(dest="command", help="Команды")
+    subparsers = parser.add_subparsers(dest="command", help="Commands")
     
     # validate
-    validate_parser = subparsers.add_parser("validate", help="Валидировать каталог")
+    validate_parser = subparsers.add_parser("validate", help="Validate the catalog")
     validate_parser.add_argument(
         "--strict", action="store_true",
-        help="Считать предупреждения ошибками"
+        help="Treat warnings as errors"
     )
     
     # find
-    find_parser = subparsers.add_parser("find", help="Найти записи по фильтрам")
+    find_parser = subparsers.add_parser("find", help="Find records by filters")
     find_parser.add_argument("--status", choices=["active", "archived"])
     find_parser.add_argument("--criticality", choices=["critical", "useful", "trivial"])
-    find_parser.add_argument("--method", help="Тип метода (password, totp, ...)")
-    find_parser.add_argument("--label", help="Метка (label)")
-    find_parser.add_argument("--via", help="ID записи в via")
+    find_parser.add_argument("--method", help="Method type (password, totp, ...)")
+    find_parser.add_argument("--label", help="Label (label)")
+    find_parser.add_argument("--via", help="ID of the record in via")
     find_parser.add_argument("--storage", choices=["vault1", "vault2", "vault3"])
-    find_parser.add_argument("--kind", help="Тип сервиса (kind)")
-    find_parser.add_argument("--service", help="Название сервиса (service)")
-    find_parser.add_argument("--text", help="Подстрока в полях (id, title, service, kind, notes)")
+    find_parser.add_argument("--kind", help="Service type (kind)")
+    find_parser.add_argument("--service", help="Service name (service)")
+    find_parser.add_argument("--text", help="Substring in fields (id, title, service, kind, notes)")
     
     # children
-    children_parser = subparsers.add_parser("children", help="Показать записи, ссылающиеся на данную")
-    children_parser.add_argument("id", help="ID записи")
+    children_parser = subparsers.add_parser("children", help="Show records that reference this one")
+    children_parser.add_argument("id", help="Record ID")
     
     # new
-    new_parser = subparsers.add_parser("new", help="Создать новую запись")
-    new_parser.add_argument("--service", help="Название сервиса (обязательно при --no-input)")
-    new_parser.add_argument("--title", help="Название записи")
+    new_parser = subparsers.add_parser("new", help="Create a new record")
+    new_parser.add_argument("--service", help="Service name (required with --no-input)")
+    new_parser.add_argument("--title", help="Record title")
     new_parser.add_argument("--criticality", choices=["critical", "useful", "trivial"])
-    new_parser.add_argument("--kind", help="Тип сервиса")
-    new_parser.add_argument("--method", action="append", help="Метод входа (формат: type:key=value,...)")
-    new_parser.add_argument("--recovery", action="append", help="Метод восстановления (формат: type:key=value,...)")
+    new_parser.add_argument("--kind", help="Service type")
+    new_parser.add_argument("--method", action="append", help="Sign-in method (format: type:key=value,...)")
+    new_parser.add_argument("--recovery", action="append", help="Recovery method (format: type:key=value,...)")
     
     # archive
-    archive_parser = subparsers.add_parser("archive", help="Архивировать запись")
-    archive_parser.add_argument("id", help="ID записи")
-    archive_parser.add_argument("--reason", help="Причина архивирования")
-    archive_parser.add_argument("--neutralized", action="store_true", help="Секреты перенесены в vault3")
+    archive_parser = subparsers.add_parser("archive", help="Archive a record")
+    archive_parser.add_argument("id", help="Record ID")
+    archive_parser.add_argument("--reason", help="Reason for archiving")
+    archive_parser.add_argument("--neutralized", action="store_true", help="Secrets moved to vault3")
     
     # delete
-    delete_parser = subparsers.add_parser("delete", help="Удалить запись")
-    delete_parser.add_argument("id", help="ID записи")
-    delete_parser.add_argument("--confirm", help="Подтверждение ID (обязательно при --no-input)")
+    delete_parser = subparsers.add_parser("delete", help="Delete a record")
+    delete_parser.add_argument("id", help="Record ID")
+    delete_parser.add_argument("--confirm", help="Confirmation ID (required with --no-input)")
     
     return parser
 
@@ -97,7 +97,7 @@ def main() -> int:
     try:
         catalog_dir = get_catalog_path(args.catalog, Path(__file__).parent)
     except ConfigError as e:
-        print(f"Ошибка конфигурации: {e}", file=sys.stderr)
+        print(f"Configuration error: {e}", file=sys.stderr)
         return 2
     
     # Configure stdout for Windows encoding
@@ -158,14 +158,14 @@ def main() -> int:
             )
         
         else:
-            print(f"Неизвестная команда: {args.command}", file=sys.stderr)
+            print(f"Unknown command: {args.command}", file=sys.stderr)
             return 2
     
     except KeyboardInterrupt:
-        print("\nПрервано пользователем", file=sys.stderr)
+        print("\nInterrupted by user", file=sys.stderr)
         return 1
     except Exception as e:
-        print(f"Внутренняя ошибка: {e}", file=sys.stderr)
+        print(f"Internal error: {e}", file=sys.stderr)
         return 1
 
 

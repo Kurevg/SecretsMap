@@ -66,10 +66,10 @@ def validate_record(record: Dict[str, Any], all_records: Dict[str, Dict[str, Any
     # E02: schema_version missing or not equal to 1
     if "schema_version" not in record:
         messages.append(ValidationMessage("E02", record_id, "schema_version", 
-            "отсутствует обязательное поле schema_version", True))
+            "the required field schema_version is missing", True))
     elif record["schema_version"] != SCHEMA_VERSION:
         messages.append(ValidationMessage("E02", record_id, "schema_version", 
-            f"schema_version должен быть равен {SCHEMA_VERSION}", True))
+            f"schema_version must be equal to {SCHEMA_VERSION}", True))
     
     # E03: Required field missing or wrong type
     for field in REQUIRED_TOP_LEVEL:
@@ -77,21 +77,21 @@ def validate_record(record: Dict[str, Any], all_records: Dict[str, Dict[str, Any
             continue  # Already checked
         if field not in record:
             messages.append(ValidationMessage("E03", record_id, field, 
-                f"отсутствует обязательное поле {field}", True))
+                f"the required field {field} is missing", True))
         else:
             # Type checks
             if field == "auth_methods" and not isinstance(record[field], list):
                 messages.append(ValidationMessage("E03", record_id, field, 
-                    "auth_methods должен быть списком", True))
+                    "auth_methods must be a list", True))
             elif field in ("title", "service", "status", "criticality") and not isinstance(record[field], str):
                 messages.append(ValidationMessage("E03", record_id, field, 
-                    f"{field} должен быть строкой", True))
+                    f"{field} must be a string", True))
             elif field == "created" and not _is_valid_iso_date(record[field]):
                 messages.append(ValidationMessage("E03", record_id, field, 
-                    "created должен быть датой в формате YYYY-MM-DD", True))
+                    "created must be a date in YYYY-MM-DD format", True))
             elif field == "id" and not isinstance(record[field], str):
                 messages.append(ValidationMessage("E03", record_id, field, 
-                    "id должен быть строкой", True))
+                    "id must be a string", True))
     
     # If we don't have an id, we can't continue with many checks
     if "id" not in record or not isinstance(record["id"], str):
@@ -102,7 +102,7 @@ def validate_record(record: Dict[str, Any], all_records: Dict[str, Dict[str, Any
     # E04: id does not match format or does not match file name
     if not validate_id_format(record_id):
         messages.append(ValidationMessage("E04", record_id, "id", 
-            "id не соответствует формату", True))
+            "id does not match the format", True))
     
     # Check id matches filename
     expected_id = filename
@@ -113,7 +113,7 @@ def validate_record(record: Dict[str, Any], all_records: Dict[str, Dict[str, Any
     
     if record_id != expected_id:
         messages.append(ValidationMessage("E04", record_id, "id", 
-            f"id не совпадает с именем файла ({expected_id})", True))
+            f"id does not match the file name ({expected_id})", True))
     
     # E05: Duplicate IDs - checked globally, not per record
     
@@ -122,19 +122,19 @@ def validate_record(record: Dict[str, Any], all_records: Dict[str, Dict[str, Any
         status = record["status"]
         if status not in VALID_STATUSES:
             messages.append(ValidationMessage("E06", record_id, "status", 
-                f"недопустимый status: {status}", True))
+                f"invalid status: {status}", True))
         else:
             # Check match with filename
             expected_status = "archived" if is_archived else "active"
             if status != expected_status:
                 messages.append(ValidationMessage("E06", record_id, "status", 
-                    f"status ({status}) не соответствует суффиксу файла ({expected_status})", True))
+                    f"status ({status}) does not match the file suffix ({expected_status})", True))
     
     # E07: criticality invalid
     if "criticality" in record:
         if record["criticality"] not in VALID_CRITICALITIES:
             messages.append(ValidationMessage("E07", record_id, "criticality", 
-                f"недопустимая criticality: {record['criticality']}", True))
+                f"invalid criticality: {record['criticality']}", True))
     
     # E08: Date not in ISO format
     for date_field in ["created", "rotated"]:
@@ -142,7 +142,7 @@ def validate_record(record: Dict[str, Any], all_records: Dict[str, Dict[str, Any
             if "created" in record:
                 if not _is_valid_iso_date(record["created"]):
                     messages.append(ValidationMessage("E08", record_id, "created", 
-                        "created должен быть в формате YYYY-MM-DD", True))
+                        "created must be in YYYY-MM-DD format", True))
         else:
             # Check rotated in auth_methods and recovery
             for section in ["auth_methods", "recovery"]:
@@ -151,14 +151,14 @@ def validate_record(record: Dict[str, Any], all_records: Dict[str, Dict[str, Any
                         if not _is_valid_iso_date(method["rotated"]):
                             messages.append(ValidationMessage("E08", record_id, 
                                 f"{section}[{i}].rotated", 
-                                "rotated должен быть в формате YYYY-MM-DD", True))
+                                "rotated must be in YYYY-MM-DD format", True))
     
     # Check archive.date
     if "archive" in record and isinstance(record["archive"], dict):
         if "date" in record["archive"]:
             if not _is_valid_iso_date(record["archive"]["date"]):
                 messages.append(ValidationMessage("E08", record_id, "archive.date", 
-                    "archive.date должен быть в формате YYYY-MM-DD", True))
+                    "archive.date must be in YYYY-MM-DD format", True))
     
     # E09: Unknown method type
     # E10: Required binding missing
@@ -179,7 +179,7 @@ def validate_record(record: Dict[str, Any], all_records: Dict[str, Dict[str, Any
     if "auth_methods" in record and isinstance(record["auth_methods"], list):
         if len(record["auth_methods"]) == 0:
             messages.append(ValidationMessage("W02", record_id, "auth_methods", 
-                "auth_methods пуст", False))
+                "auth_methods is empty", False))
     
     # W04-W08: Archived record warnings
     if is_archived:
@@ -215,25 +215,25 @@ def _validate_methods(record: Dict[str, Any], record_id: str,
         for i, method in enumerate(methods):
             if not isinstance(method, dict):
                 messages.append(ValidationMessage("E03", record_id, f"{section_name}[{i}]", 
-                    "метод должен быть объектом", True))
+                    "the method must be an object", True))
                 continue
             
             # Check type field
             if "type" not in method:
                 messages.append(ValidationMessage("E03", record_id, f"{section_name}[{i}].type", 
-                    "отсутствует обязательное поле type", True))
+                    "the required field type is missing", True))
                 continue
             
             method_type = method["type"]
             if not isinstance(method_type, str):
                 messages.append(ValidationMessage("E03", record_id, f"{section_name}[{i}].type", 
-                    "type должен быть строкой", True))
+                    "type must be a string", True))
                 continue
             
             # E09: Unknown method type
             if not is_valid_method_type(method_type, section_name):
                 messages.append(ValidationMessage("E09", record_id, f"{section_name}[{i}].type", 
-                    f"неизвестный тип метода: {method_type}", True))
+                    f"unknown method type: {method_type}", True))
                 continue
             
             # E10: Required binding missing
@@ -256,25 +256,25 @@ def _check_required_binding(record_id: str, section_name: str, index: int,
     if required_binding == "storage":
         if "storage" not in method or not method["storage"]:
             messages.append(ValidationMessage("E10", record_id, f"{section_name}[{index}].storage", 
-                f"для типа {method_type} обязательно поле storage", True))
+                f"the storage field is required for type {method_type}", True))
     elif required_binding == "via":
         if "via" not in method or not method["via"]:
             messages.append(ValidationMessage("E10", record_id, f"{section_name}[{index}].via", 
-                f"для типа {method_type} обязательное поле via", True))
+                f"the via field is required for type {method_type}", True))
     elif required_binding == "label":
         if "label" not in method or not method["label"]:
             messages.append(ValidationMessage("E10", record_id, f"{section_name}[{index}].label", 
-                f"для типа {method_type} обязательное поле label", True))
+                f"the label field is required for type {method_type}", True))
     elif required_binding == "storage_or_label":
         has_storage = "storage" in method and method["storage"]
         has_label = "label" in method and method["label"]
         if not has_storage and not has_label:
             messages.append(ValidationMessage("E10", record_id, f"{section_name}[{index}]", 
-                f"для типа {method_type} обязательно поле storage или label", True))
+                f"the storage or label field is required for type {method_type}", True))
     elif required_binding == "note":
         if "note" not in method or not method["note"]:
             messages.append(ValidationMessage("E10", record_id, f"{section_name}[{index}].note", 
-                f"для типа {method_type} обязательное поле note", True))
+                f"the note field is required for type {method_type}", True))
 
 
 def _check_invalid_values(record_id: str, section_name: str, index: int, 
@@ -285,22 +285,22 @@ def _check_invalid_values(record_id: str, section_name: str, index: int,
     if "storage" in method and method["storage"] is not None:
         if not validate_storage(method["storage"]):
             messages.append(ValidationMessage("E11", record_id, f"{section_name}[{index}].storage", 
-                f"недопустимое значение storage: {method['storage']}", True))
+                f"invalid storage value: {method['storage']}", True))
     
     # via
     if "via" in method and method["via"] is not None:
         if not validate_via_format(method["via"]):
             messages.append(ValidationMessage("E11", record_id, f"{section_name}[{index}].via", 
-                f"via должен быть в формате ID: {method['via']}", True))
+                f"via must be in ID format: {method['via']}", True))
         elif method["via"] == record_id:
             messages.append(ValidationMessage("E12", record_id, f"{section_name}[{index}].via", 
-                "via не может ссылаться на саму запись", True))
+                "via must not reference the record itself", True))
     
     # label
     if "label" in method and method["label"] is not None:
         if not validate_label(method["label"]):
             messages.append(ValidationMessage("E11", record_id, f"{section_name}[{index}].label", 
-                "label не может быть пустым", True))
+                "label must not be empty", True))
 
 
 def _check_optional_field_types(record_id: str, section_name: str, index: int, 
@@ -311,48 +311,48 @@ def _check_optional_field_types(record_id: str, section_name: str, index: int,
     if "rotation_days" in method:
         if not validate_rotation_days(method["rotation_days"]):
             messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].rotation_days", 
-                "rotation_days должен быть положительным целым числом", True))
+                "rotation_days must be a positive integer", True))
         # Check if method has storage
         if not method_has_storage(method_type, section):
             messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].rotation_days", 
-                "rotation_days допустим только для методов с storage", True))
+                "rotation_days is only allowed for methods with storage", True))
     
     # rotated
     if "rotated" in method:
         if not _is_valid_iso_date(method["rotated"]):
             messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].rotated", 
-                "rotated должен быть в формате YYYY-MM-DD", True))
+                "rotated must be in YYYY-MM-DD format", True))
         if not method_has_storage(method_type, section):
             messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].rotated", 
-                "rotated допустим только для методов с storage", True))
+                "rotated is only allowed for methods with storage", True))
     
     # factor (only in auth_methods)
     if "factor" in method:
         if section != "auth_methods":
             messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].factor", 
-                "factor допустим только в auth_methods", True))
+                "factor is only allowed in auth_methods", True))
         elif not validate_factor(method["factor"]):
             messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].factor", 
-                f"недопустимое значение factor: {method['factor']}", True))
+                f"invalid factor value: {method['factor']}", True))
     
     # role (only in auth_methods)
     if "role" in method:
         if section != "auth_methods":
             messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].role", 
-                "role допустим только в auth_methods", True))
+                "role is only allowed in auth_methods", True))
         elif not validate_role(method["role"]):
             messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].role", 
-                f"недопустимое значение role: {method['role']}", True))
+                f"invalid role value: {method['role']}", True))
     
     # note
     if "note" in method and not isinstance(method["note"], str):
         messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].note", 
-            "note должен быть строкой", True))
+            "note must be a string", True))
     
     # storage on hardware_key
     if method_type == "hardware_key" and "storage" in method and method["storage"]:
         messages.append(ValidationMessage("E14", record_id, f"{section_name}[{index}].storage", 
-            "storage недопустим для hardware_key", True))
+            "storage is not allowed for hardware_key", True))
 
 
 def _validate_via_references(record: Dict[str, Any], record_id: str, 
@@ -370,7 +370,7 @@ def _validate_via_references(record: Dict[str, Any], record_id: str,
                     continue
                 if via_id not in all_records:
                     messages.append(ValidationMessage("E12", record_id, f"{section_name}[{i}].via", 
-                        f"via ссылается на несуществующую запись: {via_id}", True))
+                        f"via references a nonexistent record: {via_id}", True))
 
 
 def _validate_archive_block(record: Dict[str, Any], record_id: str, 
@@ -381,19 +381,19 @@ def _validate_archive_block(record: Dict[str, Any], record_id: str,
     if is_archived:
         if not has_archive:
             messages.append(ValidationMessage("E13", record_id, "archive", 
-                "archived запись должна иметь блок archive", True))
+                "an archived record must have an archive block", True))
         else:
             archive = record["archive"]
             if "date" not in archive:
                 messages.append(ValidationMessage("E13", record_id, "archive.date", 
-                    "archive.date обязателен для archived записи", True))
+                    "archive.date is required for an archived record", True))
             if "reason" not in archive:
                 messages.append(ValidationMessage("E13", record_id, "archive.reason", 
-                    "archive.reason обязателен для archived записи", True))
+                    "archive.reason is required for an archived record", True))
     else:
         if has_archive:
             messages.append(ValidationMessage("E13", record_id, "archive", 
-                "active запись не должна иметь блок archive", True))
+                "an active record must not have an archive block", True))
 
 
 def _validate_unknown_fields(record: Dict[str, Any], record_id: str, 
@@ -403,7 +403,7 @@ def _validate_unknown_fields(record: Dict[str, Any], record_id: str,
     for key in record:
         if key not in TOP_LEVEL_FIELDS:
             messages.append(ValidationMessage("W01", record_id, key, 
-                f"неизвестное поле верхнего уровня: {key}", False))
+                f"unknown top-level field: {key}", False))
     
     # Method fields
     for section_name in ["auth_methods", "recovery"]:
@@ -413,10 +413,10 @@ def _validate_unknown_fields(record: Dict[str, Any], record_id: str,
             for key in method:
                 if key not in METHOD_FIELDS:
                     messages.append(ValidationMessage("W01", record_id, f"{section_name}[{i}].{key}", 
-                        f"неизвестное поле в методе: {key}", False))
+                        f"unknown field in method: {key}", False))
                 elif key in AUTH_ONLY_FIELDS and section_name == "recovery":
                     messages.append(ValidationMessage("W01", record_id, f"{section_name}[{i}].{key}", 
-                        f"поле {key} недопустимо в recovery", False))
+                        f"the field {key} is not allowed in recovery", False))
 
 
 def _validate_archived_warnings(record: Dict[str, Any], record_id: str, 
@@ -426,7 +426,7 @@ def _validate_archived_warnings(record: Dict[str, Any], record_id: str,
     # W04: criticality is not trivial
     if record.get("criticality") != "trivial":
         messages.append(ValidationMessage("W04", record_id, "criticality", 
-            "archived запись должна иметь criticality=trivial", False))
+            "an archived record must have criticality=trivial", False))
     
     # W05: some storage is not vault3 (ignore methods without storage)
     for section_name in ["auth_methods", "recovery"]:
@@ -435,7 +435,7 @@ def _validate_archived_warnings(record: Dict[str, Any], record_id: str,
                 continue
             if "storage" in method and method["storage"] != "vault3":
                 messages.append(ValidationMessage("W05", record_id, f"{section_name}[{i}].storage", 
-                    "archived запись должна иметь storage=vault3", False))
+                    "an archived record must have storage=vault3", False))
     
     # W06: password method has label
     for i, method in enumerate(record.get("auth_methods", [])):
@@ -443,7 +443,7 @@ def _validate_archived_warnings(record: Dict[str, Any], record_id: str,
             continue
         if method.get("type") == "password" and "label" in method and method["label"]:
             messages.append(ValidationMessage("W06", record_id, f"auth_methods[{i}].label", 
-                "archived запись: password метод не должен иметь label", False))
+                "archived record: a password method must not have a label", False))
     
     # W07: password has no rotated, or rotated earlier than archive.date
     archive_date = None
@@ -460,13 +460,13 @@ def _validate_archived_warnings(record: Dict[str, Any], record_id: str,
         if method.get("type") == "password":
             if "rotated" not in method or not method["rotated"]:
                 messages.append(ValidationMessage("W07", record_id, f"auth_methods[{i}].rotated", 
-                    "archived запись: password метод должен иметь rotated", False))
+                    "archived record: a password method must have rotated", False))
             elif archive_date:
                 try:
                     rotated_date = date.fromisoformat(method["rotated"])
                     if rotated_date < archive_date:
                         messages.append(ValidationMessage("W07", record_id, f"auth_methods[{i}].rotated", 
-                            "archived запись: rotated не может быть раньше archive.date", False))
+                            "archived record: rotated must not be earlier than archive.date", False))
                 except ValueError:
                     pass
     
@@ -483,7 +483,7 @@ def _validate_archived_warnings(record: Dict[str, Any], record_id: str,
                     continue
                 if method.get("via") == record_id:
                     messages.append(ValidationMessage("W08", record_id, f"{section_name}[{i}].via", 
-                        f"archived запись ссылается из активной записи {other_id}", False))
+                        f"the archived record is referenced from active record {other_id}", False))
 
 
 def validate_catalog(catalog_dir) -> Tuple[List[ValidationMessage], Dict[str, Dict[str, Any]]]:
@@ -511,7 +511,7 @@ def validate_catalog(catalog_dir) -> Tuple[List[ValidationMessage], Dict[str, Di
             elif filename.endswith(".yaml"):
                 record_id = filename[:-len(".yaml")]
             file_errors.append(ValidationMessage("E01", record_id, "file", 
-                f"файл нечитаем: {e}", True))
+                f"the file is unreadable: {e}", True))
     
     # Build records dict for reference (keyed by record's actual ID)
     records = {}
@@ -531,7 +531,7 @@ def validate_catalog(catalog_dir) -> Tuple[List[ValidationMessage], Dict[str, Di
     for record_id, count in id_counts.items():
         if count > 1:
             file_errors.append(ValidationMessage("E05", record_id, "id", 
-                f"дубликат ID: найдено {count} файлов с этим ID", True))
+                f"duplicate ID: found {count} files with this ID", True))
     
     # W03: Extra files in catalog (not matching record pattern, including *.sync-conflict-*)
     # Scan all files in directory
@@ -546,7 +546,7 @@ def validate_catalog(catalog_dir) -> Tuple[List[ValidationMessage], Dict[str, Di
             if not is_record_file(filename):
                 # This is an extra file (including *.sync-conflict-*)
                 file_errors.append(ValidationMessage("W03", filename, "file", 
-                    f"лишний файл в каталоге: {filename}", False))
+                    f"extra file in the catalog: {filename}", False))
     except OSError:
         pass  # Directory not accessible
     

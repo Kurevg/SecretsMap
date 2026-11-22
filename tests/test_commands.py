@@ -69,7 +69,7 @@ class TestFindCommand(unittest.TestCase):
         self.write_record(create_valid_record("a-a1b2", title="Alpha"))
         code, output = self.capture_output(find_command, self.catalog_dir, status="archived")
         self.assertEqual(code, 0)
-        self.assertIn("Ничего не найдено", output)
+        self.assertIn("Nothing found", output)
 
     def test_find_by_status(self):
         self.write_record(create_valid_record("a-a1b2", title="Alpha", status="active"))
@@ -179,7 +179,7 @@ class TestFindCommand(unittest.TestCase):
         ]))
         code, output = self.capture_output(find_command, self.catalog_dir, label="pw-a", storage="vault1")
         self.assertEqual(code, 0)
-        self.assertIn("Ничего не найдено", output)
+        self.assertIn("Nothing found", output)
 
     def test_find_no_method_filters_unchanged(self):
         """Without method-level filters: one line per record with 4 columns."""
@@ -237,13 +237,13 @@ class TestChildrenCommand(unittest.TestCase):
         self.write_record(create_valid_record("b-c3d4", title="Beta"))
         code, output, error = self.capture_output(children_command, self.catalog_dir, "b-c3d4")
         self.assertEqual(code, 0)
-        self.assertIn("Ничего не найдено", output)
+        self.assertIn("Nothing found", output)
 
     def test_children_nonexistent_id(self):
         self.write_record(create_valid_record("a-a1b2", title="Alpha"))
         code, output, error = self.capture_output(children_command, self.catalog_dir, "nonexistent")
         self.assertEqual(code, 1)
-        self.assertIn("Запись не найдена", error)
+        self.assertIn("Record not found", error)
 
     def test_children_from_recovery(self):
         self.write_record(create_valid_record("a-a1b2", title="Alpha", recovery=[{"type": "account_recovery", "via": "b-c3d4"}]))

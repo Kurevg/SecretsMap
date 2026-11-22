@@ -48,7 +48,7 @@ class TestNewCommand(unittest.TestCase):
             no_input=True
         )
         self.assertEqual(code, 0)
-        self.assertIn("Запись создана:", output)
+        self.assertIn("Record created:", output)
         self.assertIn("gmail-", output)
     
     def test_new_command_no_input_with_method(self):
@@ -65,7 +65,7 @@ class TestNewCommand(unittest.TestCase):
             no_input=True
         )
         self.assertEqual(code, 0)
-        self.assertIn("Запись создана:", output)
+        self.assertIn("Record created:", output)
         
         # Verify record was created correctly
         messages, records = validate_catalog(self.catalog_dir)
@@ -84,7 +84,7 @@ class TestNewCommand(unittest.TestCase):
             no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("Отказ", error)
+        self.assertIn("Refused", error)
     
     def test_new_command_no_input_writes_factor_and_role(self):
         """C13/C15: factor and role are always written explicitly."""
@@ -202,7 +202,7 @@ class TestNewCommand(unittest.TestCase):
             no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("Отказ", error)
+        self.assertIn("Refused", error)
         self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
     
     def test_new_command_no_input_invalid_role(self):
@@ -216,7 +216,7 @@ class TestNewCommand(unittest.TestCase):
             no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("Отказ", error)
+        self.assertIn("Refused", error)
         self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
     
     def test_new_command_recovery_rejects_factor(self):
@@ -230,7 +230,7 @@ class TestNewCommand(unittest.TestCase):
             no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("Отказ", error)
+        self.assertIn("Refused", error)
         self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
     
     def test_new_command_recovery_rejects_role(self):
@@ -244,7 +244,7 @@ class TestNewCommand(unittest.TestCase):
             no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("Отказ", error)
+        self.assertIn("Refused", error)
         self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
     
     def test_new_command_no_input_missing_title_and_criticality(self):
@@ -259,7 +259,7 @@ class TestNewCommand(unittest.TestCase):
                 no_input=True, **kwargs
             )
             self.assertEqual(code, 1)
-            self.assertIn("Отказ", error)
+            self.assertIn("Refused", error)
     
     def test_new_command_no_description_parameter(self):
         """C15/C16: --description is not accepted any more."""
@@ -308,7 +308,7 @@ class TestNewCommand(unittest.TestCase):
             dialog_module.create_input_provider = old_input
         
         self.assertEqual(code, 0)
-        self.assertIn("Запись создана:", output)
+        self.assertIn("Record created:", output)
     
     def test_new_command_refusal_on_e_error(self):
         """Test that new command refuses on E errors in the new record."""
@@ -322,7 +322,7 @@ class TestNewCommand(unittest.TestCase):
             no_input=True
         )
         self.assertEqual(code, 1)
-        self.assertIn("Отказ", error)
+        self.assertIn("Refused", error)
         self.assertIn("via", error)
         # The file must not be created
         self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)

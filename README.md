@@ -314,7 +314,7 @@ then the sign-in method loop:
  5. for methods that have storage: optional rotation_days and rotated (the input today substitutes today's date);
  6. repeat.
 Then the question "Add recovery methods?" (default: no). If yes — the same kind of loop with the numbered recovery types: no factor or role questions, recovery_codes asks storage and the optional rotation fields, sms asks label, account_recovery asks via, other asks note.
-At the end a summary is shown with the confirmation "Create the entry? [Y/n]".
+At the end a summary is shown with the confirmation "Create the record? [Y/n]".
 
 With --no-input all required parameters must be given on the command line. Missing --service, --title or --criticality gives exit code 1.
 
@@ -326,12 +326,12 @@ Archives an entry:
 
 Aborts if the entry does not exist, is already archived, or cannot be read.
 Gets the reason from --reason or prompts for it interactively.
-Prompts: "Has the password been replaced with a placeholder and have all secrets been moved to vault3? [y/N]" Alternatively, use the --neutralized flag.
+Prompts: "Has the password been replaced with a placeholder and the record's secrets moved to vault3? [y/N]" Alternatively, use the --neutralized flag.
 Updates the entry:
 Sets status: archived.
 Sets criticality: trivial.
 Adds an archive block containing date and reason.
-If the previous criticality was not trivial, appends the literal text  (прежняя критичность: X) to the reason, where X is the previous criticality.
+If the previous criticality was not trivial, appends the literal text  (previous criticality: X) to the reason, where X is the previous criticality.
 If confirmed:
 Changes all storage values to vault3.
 Removes the label field from password methods.
@@ -424,4 +424,4 @@ Standard library only, plus PyYAML (using yaml.SafeLoader, without libyaml).
 
 License
 
-MIT
+This project is licensed under the GNU General Public License version 3 (GPL v3). See the `LICENSE` file for the full license text.

@@ -48,7 +48,7 @@ def find_command(
     )
     
     if not results:
-        print("Ничего не найдено")
+        print("Nothing found")
         return 0
     
     has_method_filters = bool(method_type or label or via or storage)
@@ -89,13 +89,13 @@ def children_command(catalog_dir: Path, target_id: str) -> int:
                 found = True
                 break
         if not found:
-            print(f"Запись не найдена: {target_id}", file=sys.stderr)
+            print(f"Record not found: {target_id}", file=sys.stderr)
             return 1
     
     children = find_children(records, target_id)
     
     if not children:
-        print("Ничего не найдено")
+        print("Nothing found")
         return 0
     
     # Print table header
@@ -131,7 +131,7 @@ def new_command(
             no_input=no_input,
         )
     except DialogError as e:
-        print(f"Отказ: {e}", file=sys.stderr)
+        print(f"Refused: {e}", file=sys.stderr)
         return 1
     
     # Validate the new record before saving
@@ -143,7 +143,7 @@ def new_command(
     # Check for errors (E codes)
     errors = [m for m in messages if m.is_error]
     if errors:
-        print("Запись не создана: ошибки валидации", file=sys.stderr)
+        print("Record not created: validation errors", file=sys.stderr)
         for e in errors:
             print(f"  {e}", file=sys.stderr)
         return 1
@@ -152,7 +152,7 @@ def new_command(
     content = dump_yaml(assemble_record_for_write(record))
     write_file_atomic(catalog_dir, f"{record['id']}.yaml", content)
     
-    print(f"Запись создана: {record['id']}")
+    print(f"Record created: {record['id']}")
     
     # Print validation report
     messages, records = validate_catalog(catalog_dir)
@@ -184,32 +184,32 @@ def archive_command(
     if not file_exists(catalog_dir, active_file):
         # Check if already archived
         if file_exists(catalog_dir, archived_file):
-            print(f"Запись уже архивирована: {record_id}", file=sys.stderr)
+            print(f"Record is already archived: {record_id}", file=sys.stderr)
             return 1
         # Check if file exists but unreadable
         for filename, status in list_record_files(catalog_dir):
             if filename.startswith(record_id + "."):
-                print(f"Запись нечитаема: {record_id}", file=sys.stderr)
+                print(f"Record is unreadable: {record_id}", file=sys.stderr)
                 return 1
-        print(f"Запись не найдена: {record_id}", file=sys.stderr)
+        print(f"Record not found: {record_id}", file=sys.stderr)
         return 1
     
     # Load the record
     try:
         record = load_record(catalog_dir, active_file)
     except Exception as e:
-        print(f"Запись нечитаема: {record_id} ({e})", file=sys.stderr)
+        print(f"Record is unreadable: {record_id} ({e})", file=sys.stderr)
         return 1
     
     # Get reason
     if reason is None:
         if no_input:
-            print("Причина архивирования обязательна при --no-input", file=sys.stderr)
+            print("A reason for archiving is required with --no-input", file=sys.stderr)
             return 1
         input_func = create_input_provider(no_input)
-        reason = input_func("Причина архивирования: ").strip()
+        reason = input_func("Reason for archiving: ").strip()
         if not reason:
-            print("Причина не может быть пустой", file=sys.stderr)
+            print("The reason must not be empty", file=sys.stderr)
             return 1
     
     # Get neutralized confirmation
@@ -219,7 +219,7 @@ def archive_command(
         else:
             input_func = create_input_provider(no_input)
             neutralized = confirm(input_func, 
-                "Пароль заменён на заглушку и секреты записи перенесены в vault3?", 
+                "Has the password been replaced with a placeholder and the record's secrets moved to vault3?", 
                 default=False)
     
     # Prepare archived record
@@ -234,9 +234,9 @@ def archive_command(
         "reason": reason
     }
     
-    # Append previous criticality if not trivial (literal Russian text per SPEC 2.7)
+    # Append previous criticality if not trivial (literal text per SPEC 2.7)
     if prev_criticality != "trivial":
-        record["archive"]["reason"] += f" (прежняя критичность: {prev_criticality})"
+        record["archive"]["reason"] += f" (previous criticality: {prev_criticality})"
     
     if neutralized:
         # Move all storage to vault3 (methods without storage are left untouched)
@@ -261,7 +261,7 @@ def archive_command(
     # Delete active file
     delete_file(catalog_dir, active_file)
     
-    print(f"Запись архивирована: {record_id}")
+    print(f"Record archived: {record_id}")
     
     # Print validation report
     messages, records = validate_catalog(catalog_dir)
@@ -271,7 +271,7 @@ def archive_command(
     # Print W04-W08 warnings for this record as remaining tasks
     w04_w08 = [m for m in messages if m.code in ("W04", "W05", "W06", "W07", "W08") and m.record_id == record_id]
     if w04_w08:
-        print("\nОставшиеся задачи:")
+        print("\nRemaining tasks:")
         for w in w04_w08:
             print(f"  [{w.code}] {w.field}: {w.message}")
     
@@ -300,7 +300,7 @@ def delete_command(
     is_active = file_exists(catalog_dir, active_file)
     
     if not is_active and not is_archived:
-        print(f"Запись не найдена: {record_id}", file=sys.stderr)
+        print(f"Record not found: {record_id}", file=sys.stderr)
         return 1
     
     # Check for unreadable files in catalog (all non-ignored files)
@@ -317,7 +317,7 @@ def delete_command(
             try:
                 load_record(catalog_dir, filename)
             except Exception:
-                print(f"В каталоге есть нечитаемые файлы, удаление отклонено", file=sys.stderr)
+                print(f"The catalog contains unreadable files, deletion refused", file=sys.stderr)
                 return 1
     
     # Check references from all records (including archived)
@@ -342,7 +342,7 @@ def delete_command(
                     })
     
     if references:
-        print(f"Запись ссылается из других записей, удаление отклонено:", file=sys.stderr)
+        print(f"The record is referenced from other records, deletion refused:", file=sys.stderr)
         for ref in references:
             print(f"  {ref['id']} | {ref['title']} | {ref['status']} | {ref['section']} | {ref['method_type']}", file=sys.stderr)
         return 1
@@ -350,28 +350,28 @@ def delete_command(
     # Show shared labels info (by label value, per SPEC 2.7)
     shared = find_shared_labels(all_records, record_id)
     if shared:
-        print("Общие метки с другими записями:")
+        print("Labels shared with other records:")
         for label, other_id, section, method_type, own_section, own_method_type in shared:
             other_record = all_records.get(other_id)
             other_title = other_record.get("title", "") if other_record else ""
-            print(f"  {label} — {other_id} ({other_title}), раздел: {section}, тип: {method_type}")
+            print(f"  {label} — {other_id} ({other_title}), section: {section}, type: {method_type}")
     
     # Reminder about vaults
-    print("Напоминание: удалите секреты из хранилищ (vault1/vault2/vault3) вручную.")
+    print("Reminder: delete the secrets from the vaults (vault1/vault2/vault3) manually.")
     
     # Confirmation
     if no_input:
         if confirm_id is None:
-            print("Подтверждение обязательно при --no-input (используйте --confirm ID)", file=sys.stderr)
+            print("Confirmation is required with --no-input (use --confirm ID)", file=sys.stderr)
             return 1
         if confirm_id != record_id:
-            print("ID подтверждения не совпадает", file=sys.stderr)
+            print("The confirmation ID does not match", file=sys.stderr)
             return 1
     else:
         input_func = create_input_provider(no_input)
-        typed_id = input_func(f"Введите ID для подтверждения удаления ({record_id}): ").strip()
+        typed_id = input_func(f"Enter the ID to confirm deletion ({record_id}): ").strip()
         if typed_id != record_id:
-            print("ID не совпадает, удаление отменено", file=sys.stderr)
+            print("The ID does not match, deletion cancelled", file=sys.stderr)
             return 1
     
     # Delete the file
@@ -380,7 +380,7 @@ def delete_command(
     else:
         delete_file(catalog_dir, active_file)
     
-    print(f"Запись удалена: {record_id}")
+    print(f"Record deleted: {record_id}")
     
     # Print validation report
     messages, records = validate_catalog(catalog_dir)

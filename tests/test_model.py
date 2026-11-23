@@ -32,6 +32,7 @@ from catalogtool.model import (
     CRITICALITY_NUMBERS,
     FACTOR_NUMBERS,
     ROLE_NUMBERS,
+    EDIT_ACTION_NUMBERS,
     normalize_date,
     parse_date_input,
     slugify,
@@ -338,6 +339,31 @@ class TestMethodValidation(unittest.TestCase):
         self.assertTrue(validate_factor("second"))
         self.assertFalse(validate_factor("third"))
         self.assertFalse(validate_factor(""))
+
+
+class TestEditActionNumbers(unittest.TestCase):
+    """The 'Edit actions' numbering table of 2.7 (fixed, never renumbered)."""
+
+    def test_edit_action_numbers(self):
+        self.assertEqual(EDIT_ACTION_NUMBERS, [
+            "title", "service", "kind", "criticality", "notes",
+            "add sign-in method", "replace sign-in method", "remove sign-in method",
+            "add recovery method", "replace recovery method", "remove recovery method",
+        ])
+
+    def test_edit_action_numbers_has_exactly_eleven_entries(self):
+        self.assertEqual(len(EDIT_ACTION_NUMBERS), 11)
+
+    def test_the_edit_action_numbers_are_unique(self):
+        self.assertEqual(len(set(EDIT_ACTION_NUMBERS)), 11)
+
+    def test_the_numbering_of_the_method_actions(self):
+        self.assertEqual(EDIT_ACTION_NUMBERS[5], "add sign-in method")
+        self.assertEqual(EDIT_ACTION_NUMBERS[6], "replace sign-in method")
+        self.assertEqual(EDIT_ACTION_NUMBERS[7], "remove sign-in method")
+        self.assertEqual(EDIT_ACTION_NUMBERS[8], "add recovery method")
+        self.assertEqual(EDIT_ACTION_NUMBERS[9], "replace recovery method")
+        self.assertEqual(EDIT_ACTION_NUMBERS[10], "remove recovery method")
 
 
 if __name__ == "__main__":

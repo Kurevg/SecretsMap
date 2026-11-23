@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from catalogtool.config import get_catalog_path, ConfigError
 from catalogtool.commands import (
     find_command, children_command, validate_command,
-    new_command, archive_command, delete_command
+    new_command, show_command, edit_command, archive_command, delete_command
 )
 from catalogtool.validate import validate_catalog, format_validation_report
 
@@ -69,6 +69,33 @@ def create_parser() -> argparse.ArgumentParser:
     new_parser.add_argument("--kind", help="Service type")
     new_parser.add_argument("--method", action="append", help="Sign-in method (format: type:key=value,...)")
     new_parser.add_argument("--recovery", action="append", help="Recovery method (format: type:key=value,...)")
+    
+    # show
+    show_parser = subparsers.add_parser("show", help="Show a record")
+    show_parser.add_argument("id", help="Record ID")
+    
+    # edit
+    edit_parser = subparsers.add_parser("edit", help="Edit a record")
+    edit_parser.add_argument("id", help="Record ID")
+    edit_parser.add_argument("--title", help="Record title")
+    edit_parser.add_argument("--service", help="Service name")
+    edit_parser.add_argument("--kind", help="Service type (an empty string clears the field)")
+    edit_parser.add_argument("--criticality", choices=["critical", "useful", "trivial"])
+    edit_parser.add_argument("--notes", help="Free-form text (an empty string clears the field)")
+    edit_parser.add_argument("--add-method", action="append", metavar="SPEC",
+                             help="Add a sign-in method (format: type:key=value,...)")
+    edit_parser.add_argument("--add-recovery", action="append", metavar="SPEC",
+                             help="Add a recovery method (format: type:key=value,...)")
+    edit_parser.add_argument("--replace-method", action="append", nargs=2,
+                             metavar=("N", "SPEC"),
+                             help="Replace the sign-in method with the zero-based index N")
+    edit_parser.add_argument("--replace-recovery", action="append", nargs=2,
+                             metavar=("N", "SPEC"),
+                             help="Replace the recovery method with the zero-based index N")
+    edit_parser.add_argument("--remove-method", action="append", metavar="N", type=int,
+                             help="Remove the sign-in method with the zero-based index N")
+    edit_parser.add_argument("--remove-recovery", action="append", metavar="N", type=int,
+                             help="Remove the recovery method with the zero-based index N")
     
     # archive
     archive_parser = subparsers.add_parser("archive", help="Archive a record")
@@ -137,6 +164,27 @@ def main() -> int:
                 kind=args.kind,
                 method=args.method,
                 recovery=args.recovery,
+                no_input=args.no_input,
+            )
+        
+        elif args.command == "show":
+            return show_command(catalog_dir, args.id)
+        
+        elif args.command == "edit":
+            return edit_command(
+                catalog_dir,
+                args.id,
+                title=args.title,
+                service=args.service,
+                kind=args.kind,
+                criticality=args.criticality,
+                notes=args.notes,
+                add_method=args.add_method,
+                add_recovery=args.add_recovery,
+                replace_method=args.replace_method,
+                replace_recovery=args.replace_recovery,
+                remove_method=args.remove_method,
+                remove_recovery=args.remove_recovery,
                 no_input=args.no_input,
             )
         

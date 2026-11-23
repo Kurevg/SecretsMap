@@ -1,4 +1,4 @@
-Account Catalog — Stage 1 (revision 2)
+Account Catalog — Stage 1 (revision 3)
 
 A CLI utility for managing an account catalog. Stores account metadata, including authentication methods, recovery methods, criticality, and status.
 
@@ -144,6 +144,8 @@ there is no --description option for new any more.
 
 The removal is deliberate: the catalog should hold as little extra detail as possible. Free text is only allowed in notes (entry level) and note (method level).
 
+The edit command preserves the unknown fields of the entry and of the methods that it does not replace. The fields that were removed above are never written by the tool, so they disappear from a file that the tool rewrites; every other unknown field stays unchanged.
+
 Method Fields
 Field	Meaning	Allowed in
 type	Method type (required)	both sections
@@ -219,6 +221,7 @@ Vaults	1 vault1, 2 vault2, 3 vault3
 Criticality	1 critical, 2 useful, 3 trivial
 Factor	1 first, 2 second
 Role	1 main, 2 alternative
+Edit actions (edit dialog)	1 title, 2 service, 3 kind, 4 criticality, 5 notes, 6 add sign-in method, 7 replace sign-in method, 8 remove sign-in method, 9 add recovery method, 10 replace recovery method, 11 remove recovery method
 
 Dialog rules:
 
@@ -228,6 +231,26 @@ an empty Enter in the type menu of a method loop ends that loop;
 criticality has no default, so an empty Enter is not accepted there.
 
 Command-line parameters always use explicit names, never numbers: --method "password:storage=vault1", --criticality critical, and so on.
+
+Method Indexes (zero-based)
+
+The methods of a section are numbered from zero. The same number means the same thing everywhere: in the messages of validate, in the output of show, in the options of edit and in the lists of the edit dialog.
+
+Example — a record whose second sign-in method has an empty label produces this message:
+
+[ERROR E11] gmail-m3q9: auth_methods[1].label: label must not be empty
+
+The same record shown by show prints the methods with the same indexes:
+
+auth_methods:
+  [0] password factor=first role=main storage=vault1
+  [1] sms factor=second role=main label=
+
+The error is in the method shown as [1], and the index counts within its own section: the recovery section is numbered from zero again, independently.
+
+The indexes of the edit options (--replace-method, --remove-method, ...) are zero-based as well, and they always refer to the record before the edit: several replace and remove options in one command do not shift each other.
+
+This zero-based numbering of the method lists is a deliberate exception to the one-based fixed-list menus above: one number means the same thing everywhere.
 
 Commands
 
@@ -320,6 +343,101 @@ With --no-input all required parameters must be given on the command line. Missi
 
 The new command writes factor and role explicitly for every entry of auth_methods. recovery: [] is written when the section is empty.
 
+catalog show ID
+
+Prints the whole entry. Read-only: nothing is written and no validation report is printed.
+
+Exit codes:
+
+0 — success
+1 — the entry does not exist or cannot be read
+2 — invalid arguments
+
+The output contains all the fields of the entry: id, title, service, kind, status, criticality, created, the archive block (date and reason) for archived entries, notes, and then the sections auth_methods and recovery.
+
+Each method is one line in the form [N] type key=value ..., where N is the zero-based index of the method within its section (the same numbering as in the messages of validate, see "Method Indexes (zero-based)"). The keys are printed in the key order of the schema; the values of the fields that are present are shown.
+
+An empty section prints (none).
+
+The fields that are not defined by the schema (the warning W01) are printed too, after the known ones: key: value on the top level and key=value inside a method line. Nothing that is stored in the entry is hidden from the user.
+
+Example:
+
+schema_version: 1
+id: gmail-m3q9
+title: Personal Gmail
+service: gmail
+kind: email
+status: active
+criticality: useful
+created: "2024-03-01"
+notes: ""
+auth_methods:
+  [0] password factor=first role=main storage=vault2 label=pw-main
+  [1] totp factor=second role=main storage=vault2
+recovery:
+  [0] recovery_codes storage=vault2
+
+catalog edit ID [options]
+
+Edits an entry. The options are all optional:
+
+--title TEXT
+--service TEXT
+--kind TEXT
+--criticality critical|useful|trivial
+--notes TEXT
+--add-method SPEC (repeatable)
+--add-recovery SPEC (repeatable)
+--replace-method N SPEC (repeatable)
+--replace-recovery N SPEC (repeatable)
+--remove-method N (repeatable)
+--remove-recovery N (repeatable)
+
+Exit codes:
+
+0 — success
+1 — the entry does not exist, cannot be read, the edited entry has errors, or the confirmation was refused
+2 — invalid arguments (an empty --title or --service, an invalid --criticality, an index out of range, the same index given twice, or an index given both in a remove and in a replace option)
+
+The options:
+
+--kind and --notes with an empty string clear the field (the key is removed from the file). An empty --title or --service and an invalid --criticality give exit code 2.
+--add-method and --add-recovery add a method. The SPEC has exactly the syntax and the limits of --method and --recovery of new: type:key=value,key=value, the same keys, no commas in the values.
+--replace-method N SPEC and --replace-recovery N SPEC replace the method with the index N by SPEC as a whole. The old method is not carried over: its fields, including the note and the unknown fields, are lost.
+--remove-method N and --remove-recovery N remove the method with the index N.
+Every N is the zero-based index in the entry before the edit, so several replace and remove options in one command do not shift each other. The same N given twice, in both a remove and a replace option, or an N out of range, gives exit code 2.
+
+The fields that no option can change: schema_version, id, status, created, archive. The status is changed only by archive. An archived entry can be edited; its archive block stays as it is.
+
+The order of application: the replacements and the removals are applied by the original index, then the additions are appended at the end of their section in the order of the command line.
+
+A method that is added or replaced and has no factor or role gets the defaults of new: the factor comes from the type table (for other: first if the entry has no earlier methods, otherwise second), the role is alternative when a preceding method of the resulting list has the same effective factor, otherwise main.
+
+What the command does:
+
+Refuses (exit code 1) if the entry does not exist or cannot be read.
+With no change option at all, the dialog below starts; under --no-input this gives exit code 2.
+The new entry is built in memory. The unknown fields (W01) of the entry and of the methods that are not replaced are preserved unchanged. The error-level checks (the E codes) of the new entry are run, including E12 for via. On any error the message is printed, nothing is written and the exit code is 1.
+A summary of the changes is printed (field: old value, new value; the methods that were added, replaced or removed, each in the one-line form of show). In the normal mode the question "Apply? [Y/n]" (the default is yes) follows; under --no-input there is no question, but the summary is printed anyway. On "no" nothing is written and the exit code is 1.
+The entry is written atomically under the same file name (the key order of the schema, the dates as quoted strings), then the validation report is printed.
+
+Dialog (normal mode, no change options)
+
+The entry is shown as by show, then the menu "Edit actions" is shown (numbers 1 to 11, see "Numbered Menus"). The chosen action is executed in memory, then the menu is shown again; an empty Enter finishes.
+
+Actions 1 to 5 (title, service, kind, criticality, notes): the prompt shows the current value in brackets as the default, an empty Enter keeps it. For kind and notes the input - clears the field. The title and the service must stay non-empty. The criticality is a numbered menu whose default is the current value.
+Actions 6 and 9 (add): the same sub-dialog as the loops of new (the type menu, factor, role, the binding, the rotation fields). The note is asked only for the type other, where it is required, exactly as in new.
+Actions 7 and 10 (replace): the user picks a method by its displayed index, then the same sub-dialog as for add runs; the old method is replaced as a whole.
+Actions 8 and 11 (remove): the user picks a method by its displayed index and confirms "Delete the method? [y/N]".
+The displayed lists of the methods use the zero-based indexes of show and validate; only the displayed indexes are accepted, anything else is asked again. The list is shown again after each action.
+Finishing without changes prints a "no changes" message, writes nothing and gives exit code 0.
+
+Notes about the fields
+
+The key note cannot be given on the command line: --add-method "other:note=..." and --replace-method are refused with exit code 2. For the types that require a note (only other) the method must be added through the dialog, where the note is asked. A replaced method's old note is not carried over: the method is replaced as a whole.
+The unknown fields (W01) are preserved by edit: the unknown fields of the entry and of the methods that are not replaced stay in the file unchanged. (The fields description, ext and required are never written by the tool.)
+
 catalog archive ID [--reason TEXT] [--neutralized]
 
 Archives an entry:
@@ -380,6 +498,23 @@ python catalog.py find --label phone-main
 # Show entries referencing gmail-m3q9
 python catalog.py children gmail-m3q9
 
+# Show a whole entry (read-only)
+python catalog.py show gmail-m3q9
+
+# Edit a field of an entry without a dialog
+python catalog.py edit gmail-m3q9 --no-input --notes "personal address"
+
+# Add a sign-in method (the index is zero-based)
+python catalog.py edit gmail-m3q9 --no-input --add-method "totp:storage=vault2"
+
+# Replace the second sign-in method (index 1) and remove the third one (index 2)
+python catalog.py edit gmail-m3q9 --no-input \
+  --replace-method 1 "sms:label=phone-main" \
+  --remove-method 2
+
+# Edit an entry through the dialog
+python catalog.py edit gmail-m3q9
+
 # Archive an entry with a reason
 python catalog.py archive gmail-m3q9 --reason "no longer used" --neutralized
 
@@ -401,7 +536,7 @@ Secrets must never be included in entries: there are no fields for passwords, TO
 
 A label is an opaque name, never a real number or a secret.
 
-The utility does not display entry contents except for the fields explicitly specified by commands.
+The utility does not display entry contents except for the fields explicitly specified by commands. show prints the whole entry on request, and edit always prints a summary of its changes before writing.
 The catalog is stored in plaintext until Stage 2. Use test data only.
 No network connections are made.
 

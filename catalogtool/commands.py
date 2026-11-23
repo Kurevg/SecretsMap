@@ -1,17 +1,25 @@
 """
-Commands implementation: find, children, validate, new, archive, delete.
+Commands implementation: find, children, validate, new, show, edit, archive, delete.
 """
 import sys
-from typing import List, Dict, Any, Optional
+import copy
+from typing import List, Dict, Any, Optional, Tuple
 from pathlib import Path
 from datetime import date
 
 from .validate import validate_catalog, validate_command, format_validation_report, validate_record
 from .graph import filter_records, find_children, find_shared_labels
 from .store import StoreError, write_file_atomic, delete_file, get_active_filename, get_archived_filename, file_exists
-from .model import generate_id, default_storage_for_criticality, parse_date_input, validate_id_format
+from .model import (
+    generate_id, default_storage_for_criticality, parse_date_input, validate_id_format,
+    required_binding_for_type,
+)
 from .records import assemble_record_for_write, dump_yaml, load_all_records, load_record
-from .dialog import build_record_from_dialog, DialogError, create_input_provider, confirm
+from .dialog import (
+    build_record_from_dialog, DialogError, create_input_provider, confirm,
+    parse_method_spec, apply_defaults_to_new_method, run_edit_dialog,
+    format_record_for_display, format_method_line,
+)
 
 
 def find_command(
@@ -103,6 +111,46 @@ def children_command(catalog_dir: Path, target_id: str) -> int:
     for c in children:
         print(f"{c['id']} | {c['title']} | {c['status']} | {c['section']} | {c['method_type']}")
     
+    return 0
+
+
+def _locate_record_file(catalog_dir: Path, record_id: str) -> Tuple[Optional[str], str]:
+    """
+    Find the file of a record and report why it cannot be used.
+    Returns (filename, status): filename is None when the record is missing
+    or unreadable; status is 'missing', 'unreadable' or 'active'/'archived'.
+    """
+    active_file = get_active_filename(record_id)
+    archived_file = get_archived_filename(record_id)
+    if file_exists(catalog_dir, active_file):
+        return active_file, "active"
+    if file_exists(catalog_dir, archived_file):
+        return archived_file, "archived"
+    # A file with the record's name exists but does not match the naming rules
+    from .store import list_record_files
+    for filename, _ in list_record_files(catalog_dir):
+        if filename.startswith(record_id + "."):
+            return filename, "unreadable"
+    return None, "missing"
+
+
+def show_command(catalog_dir: Path, record_id: str) -> int:
+    """
+    Show the whole record (SPEC 2.7).
+    Read-only: nothing is written and no validate report is printed.
+    """
+    filename, status = _locate_record_file(catalog_dir, record_id)
+    if filename is None:
+        print(f"Record not found: {record_id}", file=sys.stderr)
+        return 1
+
+    try:
+        record = load_record(catalog_dir, filename)
+    except Exception as e:
+        print(f"Record is unreadable: {record_id} ({e})", file=sys.stderr)
+        return 1
+
+    print(format_record_for_display(record))
     return 0
 
 
@@ -389,4 +437,355 @@ def delete_command(
     
     # Return 1 if there are errors in the catalog
     error_count = sum(1 for m in messages if m.is_error)
+    return 1 if error_count > 0 else 0
+
+
+# =============================================================================
+# edit
+# =============================================================================
+
+# Scalar fields that the edit command can change
+EDITABLE_SCALAR_FIELDS = ("title", "service", "kind", "criticality", "notes")
+
+
+class EditParameterError(Exception):
+    """Invalid edit parameters (exit code 2)."""
+    pass
+
+
+def _parse_index(value: Any, option: str) -> int:
+    """Parse a zero-based method index given on the command line."""
+    if isinstance(value, bool):
+        raise EditParameterError(f"{option} expects a zero-based method index, got: {value}")
+    if isinstance(value, int):
+        index = value
+    else:
+        try:
+            index = int(str(value).strip())
+        except (TypeError, ValueError):
+            raise EditParameterError(
+                f"{option} expects a zero-based method index, got: {value}")
+    if index < 0:
+        raise EditParameterError(f"{option} expects a zero-based method index, got: {value}")
+    return index
+
+
+def _parse_replacement(value: Any, option: str) -> Tuple[int, str]:
+    """
+    Parse a --replace-* value "N SPEC" (two values).
+    Accepts a string "N SPEC" or a pair (N, SPEC).
+    Returns (index, spec).
+    """
+    if isinstance(value, (list, tuple)):
+        parts = [str(part) for part in value]
+    else:
+        parts = str(value).split(" ", 1)
+    if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+        raise EditParameterError(f"{option} expects two values: N and SPEC")
+    index = _parse_index(parts[0].strip(), option)
+    return index, parts[1].strip()
+
+
+def _parse_spec(spec: str, option: str) -> Dict[str, Any]:
+    """
+    Parse a method specification given on the command line.
+    Raises EditParameterError for a malformed spec (exit code 2).
+    """
+    try:
+        method = parse_method_spec(spec)
+    except ValueError as e:
+        raise EditParameterError(f"{option}: {e}")
+    if "note" in method:
+        raise EditParameterError(
+            "The key note cannot be given on the command line, use the dialog")
+    # A type that requires a note (other) cannot be built without the dialog
+    required_binding = required_binding_for_type(method.get("type", ""), "auth_methods")
+    if required_binding == "note":
+        raise EditParameterError(
+            f"The type {method.get('type')} requires the note field, use the dialog")
+    return method
+
+
+def _build_edited_record(
+    record: Dict[str, Any],
+    title: Optional[str] = None,
+    service: Optional[str] = None,
+    kind: Optional[str] = None,
+    criticality: Optional[str] = None,
+    notes: Optional[str] = None,
+    add_methods: Optional[List[str]] = None,
+    add_recoveries: Optional[List[str]] = None,
+    replace_methods: Optional[List[Tuple[int, str]]] = None,
+    replace_recoveries: Optional[List[Tuple[int, str]]] = None,
+    remove_methods: Optional[List[int]] = None,
+    remove_recoveries: Optional[List[int]] = None,
+) -> Tuple[Dict[str, Any], List[str]]:
+    """
+    Build the edited record in memory.
+    Returns (new_record, list of change descriptions).
+    Raises EditParameterError for invalid parameters (exit code 2).
+    """
+    new_record = copy.deepcopy(record)
+    changes: List[str] = []
+
+    # --- Scalar fields ---
+    for name, value in (("title", title), ("service", service),
+                        ("kind", kind), ("criticality", criticality),
+                        ("notes", notes)):
+        if value is None:
+            continue
+        old = new_record.get(name)
+        if name == "title" and not value.strip():
+            raise EditParameterError("--title must not be empty")
+        if name == "service" and not value.strip():
+            raise EditParameterError("--service must not be empty")
+        if name == "criticality" and value not in ("critical", "useful", "trivial"):
+            raise EditParameterError(
+                "--criticality must be one of: critical, useful, trivial")
+        if name in ("kind", "notes") and value == "":
+            # An empty string clears the field (the key is removed)
+            if name in new_record:
+                del new_record[name]
+            changes.append(f"{name}: {old!r} -> (cleared)")
+        else:
+            if old != value:
+                changes.append(f"{name}: {old!r} -> {value!r}")
+            new_record[name] = value
+
+    # --- Method sections ---
+    for section, specs, replacements, removals in (
+        ("auth_methods", add_methods, replace_methods, remove_methods),
+        ("recovery", add_recoveries, replace_recoveries, remove_recoveries),
+    ):
+        methods = new_record.get(section)
+        if not isinstance(methods, list):
+            methods = []
+        methods = [dict(m) if isinstance(m, dict) else m for m in methods]
+
+        # Validate the indexes against the ORIGINAL list
+        original_len = len(methods)
+        touched = {}
+        for index, _ in (replacements or []):
+            if index >= original_len:
+                raise EditParameterError(
+                    f"{section} index {index} is out of range "
+                    f"(the record has {original_len} methods)")
+            if index in touched:
+                raise EditParameterError(
+                    f"{section} index {index} is given more than once "
+                    f"(replace and {touched[index]})")
+            touched[index] = "replace"
+        for index in (removals or []):
+            if index >= original_len:
+                raise EditParameterError(
+                    f"{section} index {index} is out of range "
+                    f"(the record has {original_len} methods)")
+            if index in touched:
+                raise EditParameterError(
+                    f"{section} index {index} is given more than once "
+                    f"(remove and {touched[index]})")
+            touched[index] = "remove"
+
+        # Parse the replacement specs
+        parsed_replacements = []
+        for index, spec in (replacements or []):
+            method = _parse_spec(spec, "--replace-method")
+            if section == "recovery" and ("factor" in method or "role" in method):
+                raise EditParameterError(
+                    "The keys factor and role are not allowed in a recovery method")
+            parsed_replacements.append((index, method))
+
+        # Parse the addition specs
+        parsed_additions = []
+        for spec in (specs or []):
+            method = _parse_spec(spec, "--add-method")
+            if section == "recovery" and ("factor" in method or "role" in method):
+                raise EditParameterError(
+                    "The keys factor and role are not allowed in a recovery method")
+            parsed_additions.append(method)
+
+        # Apply replacements and removals by ORIGINAL index.
+        # `is_new` marks the methods that were added or replaced: only they get
+        # the factor/role defaults of `new` (2.7).
+        new_methods = []
+        is_new = []
+        for index, method in enumerate(methods):
+            replacement = None
+            for rep_index, rep_method in parsed_replacements:
+                if rep_index == index:
+                    replacement = rep_method
+            if replacement is not None:
+                changes.append(
+                    f"{section}[{index}]: {format_method_line(method)} -> "
+                    f"{format_method_line(replacement)}")
+                new_methods.append(replacement)
+                is_new.append(True)
+                continue
+            if index in (removals or []):
+                changes.append(
+                    f"{section}[{index}]: {format_method_line(method)} -> (removed)")
+                continue
+            new_methods.append(method)
+            is_new.append(False)
+
+        # Additions are appended at the end, in command-line order
+        for method in parsed_additions:
+            new_methods.append(method)
+            is_new.append(True)
+            changes.append(
+                f"{section}[{len(new_methods) - 1}]: (added) "
+                f"{format_method_line(method)}")
+
+        # The defaults of `new` are applied only to the added and replaced
+        # methods; the other methods keep their fields.
+        if section == "auth_methods":
+            for position, method in enumerate(new_methods):
+                if is_new[position]:
+                    new_methods[position] = apply_defaults_to_new_method(
+                        method, new_methods[:position], position)
+
+        new_record[section] = new_methods
+
+    return new_record, changes
+
+
+def _print_change_summary(record: Dict[str, Any], changes: List[str]) -> None:
+    """Print the summary of the changes (always printed before writing)."""
+    print("\n--- Changes ---")
+    if not changes:
+        print("  (no changes)")
+        return
+    for change in changes:
+        print(f"  {change}")
+
+
+def edit_command(
+    catalog_dir: Path,
+    record_id: str,
+    title: Optional[str] = None,
+    service: Optional[str] = None,
+    kind: Optional[str] = None,
+    criticality: Optional[str] = None,
+    notes: Optional[str] = None,
+    add_method: Optional[List[str]] = None,
+    add_recovery: Optional[List[str]] = None,
+    replace_method: Optional[List[str]] = None,
+    replace_recovery: Optional[List[str]] = None,
+    remove_method: Optional[List[int]] = None,
+    remove_recovery: Optional[List[int]] = None,
+    no_input: bool = False,
+) -> int:
+    """
+    Edit a record (SPEC 2.7).
+    Exit codes: 0 success, 1 error or refusal, 2 invalid parameters.
+    """
+    # 1. Refuse if the record is not found or unreadable
+    filename, status = _locate_record_file(catalog_dir, record_id)
+    if filename is None:
+        print(f"Record not found: {record_id}", file=sys.stderr)
+        return 1
+
+    try:
+        record = load_record(catalog_dir, filename)
+    except Exception as e:
+        print(f"Record is unreadable: {record_id} ({e})", file=sys.stderr)
+        return 1
+
+    from .store import get_existing_ids
+    existing_ids = get_existing_ids(catalog_dir)
+
+    # Parse the repeatable options
+    try:
+        parsed_replace_methods = [
+            _parse_replacement(v, "--replace-method") for v in (replace_method or [])]
+        parsed_replace_recoveries = [
+            _parse_replacement(v, "--replace-recovery") for v in (replace_recovery or [])]
+        parsed_remove_methods = [
+            _parse_index(str(v), "--remove-method") for v in (remove_method or [])]
+        parsed_remove_recoveries = [
+            _parse_index(str(v), "--remove-recovery") for v in (remove_recovery or [])]
+    except EditParameterError as e:
+        print(f"Invalid parameters: {e}", file=sys.stderr)
+        return 2
+
+    has_change_params = any([
+        title is not None, service is not None, kind is not None,
+        criticality is not None, notes is not None,
+        add_method, add_recovery,
+        parsed_replace_methods, parsed_replace_recoveries,
+        parsed_remove_methods, parsed_remove_recoveries,
+    ])
+
+    # 2. No change parameters: the dialog starts (under --no-input: exit code 2)
+    input_func = None
+    if not has_change_params:
+        if no_input:
+            print("At least one change parameter is required with --no-input",
+                  file=sys.stderr)
+            return 2
+        # One input provider for the whole flow (the dialog and the confirmation)
+        input_func = create_input_provider(no_input)
+        try:
+            new_record, changes = run_edit_dialog(
+                catalog_dir, record, existing_ids, no_input=no_input,
+                input_func=input_func)
+        except DialogError as e:
+            print(f"Refused: {e}", file=sys.stderr)
+            return 1
+        if new_record == record:
+            # The actions cancelled each other out: the record is unchanged
+            print("No changes, nothing was written")
+            return 0
+    else:
+        try:
+            new_record, changes = _build_edited_record(
+                record,
+                title=title, service=service, kind=kind,
+                criticality=criticality, notes=notes,
+                add_methods=add_method, add_recoveries=add_recovery,
+                replace_methods=parsed_replace_methods,
+                replace_recoveries=parsed_replace_recoveries,
+                remove_methods=parsed_remove_methods,
+                remove_recoveries=parsed_remove_recoveries,
+            )
+        except EditParameterError as e:
+            print(f"Invalid parameters: {e}", file=sys.stderr)
+            return 2
+
+    # 3. Error-level checks of the edited record (including E12)
+    all_records = {r["id"]: r for r in load_all_records(catalog_dir)}
+    all_records[new_record["id"]] = new_record
+    messages = validate_record(new_record, all_records, filename, status == "archived")
+    errors = [m for m in messages if m.is_error]
+    if errors:
+        print("Record not changed: validation errors", file=sys.stderr)
+        for e in errors:
+            print(f"  {e}", file=sys.stderr)
+        return 1
+
+    # 4. Summary of the changes, then the confirmation
+    _print_change_summary(new_record, changes)
+    if not no_input:
+        if input_func is None:
+            input_func = create_input_provider(no_input)
+        if not confirm(input_func, "Apply?", default=True):
+            print("Nothing was written", file=sys.stderr)
+            return 1
+
+    # 5. Write the record atomically under the same file name
+    content = dump_yaml(assemble_record_for_write(new_record))
+    try:
+        write_file_atomic(catalog_dir, filename, content)
+    except StoreError as e:
+        print(f"Failed to write the record: {e}", file=sys.stderr)
+        return 1
+
+    print(f"Record updated: {record_id}")
+
+    # The validate report is printed after success
+    report_messages, report_records = validate_catalog(catalog_dir)
+    report = format_validation_report(report_messages, report_records)
+    print(report)
+
+    error_count = sum(1 for m in report_messages if m.is_error)
     return 1 if error_count > 0 else 0

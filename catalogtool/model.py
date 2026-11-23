@@ -326,6 +326,21 @@ FACTOR_NUMBERS = ["first", "second"]
 # Role numbering
 ROLE_NUMBERS = ["main", "alternative"]
 
+# Edit actions numbering (edit dialog, SPEC 2.7). Never renumbered.
+EDIT_ACTION_NUMBERS = [
+    "title", "service", "kind", "criticality", "notes",
+    "add sign-in method", "replace sign-in method", "remove sign-in method",
+    "add recovery method", "replace recovery method", "remove recovery method",
+]
+
+# Number of the first edit action that works with a method list
+EDIT_ACTION_ADD_METHOD = 6
+EDIT_ACTION_REPLACE_METHOD = 7
+EDIT_ACTION_REMOVE_METHOD = 8
+EDIT_ACTION_ADD_RECOVERY = 9
+EDIT_ACTION_REPLACE_RECOVERY = 10
+EDIT_ACTION_REMOVE_RECOVERY = 11
+
 
 def get_numbered_choice(input_func, prompt: str, choices: List[str], default: Optional[str] = None) -> str:
     """

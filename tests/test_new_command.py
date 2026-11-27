@@ -14,16 +14,10 @@ from catalogtool.store import write_file_atomic
 from catalogtool.records import assemble_record_for_write, dump_yaml
 from catalogtool.validate import validate_catalog
 
+from tests.store_modes import StoreModeTestCase
 
-class TestNewCommand(unittest.TestCase):
-    def setUp(self):
-        self.temp_dir = tempfile.mkdtemp()
-        self.catalog_dir = Path(self.temp_dir) / "catalog"
-        self.catalog_dir.mkdir()
-    
-    def tearDown(self):
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
-    
+
+class TestNewCommand(StoreModeTestCase):
     def capture_output(self, func, *args, **kwargs):
         old_stdout = sys.stdout
         old_stderr = sys.stderr
@@ -41,7 +35,7 @@ class TestNewCommand(unittest.TestCase):
     def test_new_command_no_input_minimal(self):
         """Test --no-input with the required params."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="gmail",
             title="Gmail",
             criticality="trivial",
@@ -54,7 +48,7 @@ class TestNewCommand(unittest.TestCase):
     def test_new_command_no_input_with_method(self):
         """Test --no-input with --method."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="bank",
             title="Main Bank",
             criticality="critical",
@@ -68,7 +62,7 @@ class TestNewCommand(unittest.TestCase):
         self.assertIn("Record created:", output)
         
         # Verify record was created correctly
-        messages, records = validate_catalog(self.catalog_dir)
+        messages, records = validate_catalog(self.store)
         self.assertEqual(len(records), 1)
         record = list(records.values())[0]
         self.assertEqual(record["service"], "bank")
@@ -80,7 +74,7 @@ class TestNewCommand(unittest.TestCase):
     def test_new_command_no_input_missing_service(self):
         """Test --no-input without required service."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             no_input=True
         )
         self.assertEqual(code, 1)
@@ -89,7 +83,7 @@ class TestNewCommand(unittest.TestCase):
     def test_new_command_no_input_writes_factor_and_role(self):
         """C13/C15: factor and role are always written explicitly."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="bank",
             title="Main Bank",
             criticality="critical",
@@ -98,7 +92,7 @@ class TestNewCommand(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         
-        messages, records = validate_catalog(self.catalog_dir)
+        messages, records = validate_catalog(self.store)
         record = list(records.values())[0]
         methods = record["auth_methods"]
         self.assertEqual(len(methods), 3)
@@ -117,7 +111,6 @@ class TestNewCommand(unittest.TestCase):
         """C15: explicit factor/role in --method are used as given."""
         # Create a referenced record so that the sso via is valid
         from catalogtool.records import assemble_record_for_write, dump_yaml
-        from catalogtool.store import write_file_atomic
         existing = {
             "schema_version": 1,
             "id": "gmail-m3q9",
@@ -130,11 +123,11 @@ class TestNewCommand(unittest.TestCase):
             "recovery": [],
             "notes": "",
         }
-        write_file_atomic(self.catalog_dir, "gmail-m3q9.yaml",
-                          dump_yaml(assemble_record_for_write(existing)))
+        self.write_text("gmail-m3q9.yaml",
+                        dump_yaml(assemble_record_for_write(existing)))
         
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="bank",
             title="Main Bank",
             criticality="critical",
@@ -144,7 +137,7 @@ class TestNewCommand(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         
-        messages, records = validate_catalog(self.catalog_dir)
+        messages, records = validate_catalog(self.store)
         # Find the new record (not gmail-m3q9)
         new_records = [r for rid, r in records.items() if rid != "gmail-m3q9"]
         self.assertEqual(len(new_records), 1)
@@ -158,7 +151,7 @@ class TestNewCommand(unittest.TestCase):
     def test_new_command_no_input_other_factor_rule(self):
         """C15: for 'other': first if it is the first method, otherwise second."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="bank",
             title="Main Bank",
             criticality="critical",
@@ -167,7 +160,7 @@ class TestNewCommand(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         
-        messages, records = validate_catalog(self.catalog_dir)
+        messages, records = validate_catalog(self.store)
         record = list(records.values())[0]
         methods = record["auth_methods"]
         self.assertEqual(methods[1]["factor"], "second")
@@ -177,7 +170,7 @@ class TestNewCommand(unittest.TestCase):
     def test_new_command_no_input_other_first_method(self):
         """C15: 'other' as the first method gets factor first."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="bank",
             title="Main Bank",
             criticality="critical",
@@ -186,7 +179,7 @@ class TestNewCommand(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         
-        messages, records = validate_catalog(self.catalog_dir)
+        messages, records = validate_catalog(self.store)
         record = list(records.values())[0]
         self.assertEqual(record["auth_methods"][0]["factor"], "first")
         self.assertEqual(record["auth_methods"][0]["role"], "main")
@@ -194,7 +187,7 @@ class TestNewCommand(unittest.TestCase):
     def test_new_command_no_input_invalid_factor(self):
         """C15: an invalid factor value is an error."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="bank",
             title="Main Bank",
             criticality="critical",
@@ -203,12 +196,12 @@ class TestNewCommand(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("Refused", error)
-        self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
+        self.assertEqual(len(self.store.names()), 0)
     
     def test_new_command_no_input_invalid_role(self):
         """C15: an invalid role value is an error."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="bank",
             title="Main Bank",
             criticality="critical",
@@ -217,12 +210,12 @@ class TestNewCommand(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("Refused", error)
-        self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
+        self.assertEqual(len(self.store.names()), 0)
     
     def test_new_command_recovery_rejects_factor(self):
         """C15: --recovery does not accept factor/role."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="bank",
             title="Main Bank",
             criticality="critical",
@@ -231,12 +224,12 @@ class TestNewCommand(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("Refused", error)
-        self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
+        self.assertEqual(len(self.store.names()), 0)
     
     def test_new_command_recovery_rejects_role(self):
         """C15: --recovery does not accept factor/role."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="bank",
             title="Main Bank",
             criticality="critical",
@@ -245,7 +238,7 @@ class TestNewCommand(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("Refused", error)
-        self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
+        self.assertEqual(len(self.store.names()), 0)
     
     def test_new_command_no_input_missing_title_and_criticality(self):
         """C15: missing --service/--title/--criticality gives exit 1."""
@@ -255,7 +248,7 @@ class TestNewCommand(unittest.TestCase):
             {"service": "bank", "title": "B", "criticality": None},
         ):
             code, output, error = self.capture_output(
-                new_command, self.catalog_dir,
+                new_command, self.store,
                 no_input=True, **kwargs
             )
             self.assertEqual(code, 1)
@@ -267,7 +260,7 @@ class TestNewCommand(unittest.TestCase):
         import catalog
         parser = catalog.create_parser()
         with self.assertRaises(SystemExit) as cm:
-            parser.parse_args(["--catalog", str(self.catalog_dir), "--no-input",
+            parser.parse_args(["--catalog", str(self.catalog_path), "--no-input",
                                 "new", "--service", "bank", "--description", "x"])
         self.assertEqual(cm.exception.code, 2)
     
@@ -275,7 +268,7 @@ class TestNewCommand(unittest.TestCase):
         """C11/C16: delete keeps --confirm ID."""
         import catalog
         parser = catalog.create_parser()
-        args = parser.parse_args(["--catalog", str(self.catalog_dir), "--no-input",
+        args = parser.parse_args(["--catalog", str(self.catalog_path), "--no-input",
                                   "delete", "test-a1b2", "--confirm", "test-a1b2"])
         self.assertEqual(args.command, "delete")
         self.assertEqual(args.confirm, "test-a1b2")
@@ -301,7 +294,7 @@ class TestNewCommand(unittest.TestCase):
         
         try:
             code, output, error = self.capture_output(
-                new_command, self.catalog_dir,
+                new_command, self.store,
                 no_input=False
             )
         finally:
@@ -314,7 +307,7 @@ class TestNewCommand(unittest.TestCase):
         """Test that new command refuses on E errors in the new record."""
         # Create a record with invalid method (sso without via)
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="test",
             title="Test",
             criticality="trivial",
@@ -325,12 +318,12 @@ class TestNewCommand(unittest.TestCase):
         self.assertIn("Refused", error)
         self.assertIn("via", error)
         # The file must not be created
-        self.assertEqual(len(list(self.catalog_dir.glob("*.yaml"))), 0)
+        self.assertEqual(len(self.store.names()), 0)
     
     def test_new_command_validation_report_printed(self):
         """Test that validation report is printed after new."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="gmail",
             title="Gmail",
             criticality="trivial",
@@ -344,7 +337,7 @@ class TestNewCommand(unittest.TestCase):
     def test_new_command_id_generation(self):
         """Test that ID is generated correctly from service."""
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="My Service",
             title="My Service",
             criticality="trivial",
@@ -357,7 +350,7 @@ class TestNewCommand(unittest.TestCase):
         """Test ID collision retry."""
         # Create first record
         code, _, _ = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="test",
             title="Test",
             criticality="trivial",
@@ -367,7 +360,7 @@ class TestNewCommand(unittest.TestCase):
         
         # Create second record with same service
         code, output, error = self.capture_output(
-            new_command, self.catalog_dir,
+            new_command, self.store,
             service="test",
             title="Test",
             criticality="trivial",
@@ -376,12 +369,17 @@ class TestNewCommand(unittest.TestCase):
         self.assertEqual(code, 0)
         
         # Should have two different IDs
-        messages, records = validate_catalog(self.catalog_dir)
+        messages, records = validate_catalog(self.store)
         self.assertEqual(len(records), 2)
         ids = list(records.keys())
         self.assertNotEqual(ids[0], ids[1])
         self.assertTrue(ids[0].startswith("test-"))
         self.assertTrue(ids[1].startswith("test-"))
+
+
+# The same tests in the encrypted mode (SPEC 3.13, test set 7)
+class TestNewCommandEncrypted(TestNewCommand):
+    MODE = "encrypted"
 
 
 if __name__ == "__main__":

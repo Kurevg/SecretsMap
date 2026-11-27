@@ -15,6 +15,8 @@ from catalogtool.records import assemble_record_for_write, dump_yaml, load_recor
 from catalogtool.model import EDIT_ACTION_NUMBERS
 from catalogtool.dialog import run_edit_dialog
 
+from tests.store_modes import StoreModeTestCase
+
 
 def create_valid_record(record_id: str = None, **overrides) -> dict:
     record = {
@@ -37,23 +39,17 @@ def create_valid_record(record_id: str = None, **overrides) -> dict:
     return record
 
 
-class TestEditDialogBase(unittest.TestCase):
-    def setUp(self):
-        self.temp_dir = tempfile.mkdtemp()
-        self.catalog_dir = Path(self.temp_dir) / "catalog"
-        self.catalog_dir.mkdir()
-
-    def tearDown(self):
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
+class TestEditDialogBase(StoreModeTestCase):
+    """The tests of the edit dialog (they run in both modes, 3.13 set 7)."""
 
     def write_record(self, record: dict, is_archived: bool = False):
         filename = f"{record['id']}.archived.yaml" if is_archived else f"{record['id']}.yaml"
         content = dump_yaml(assemble_record_for_write(record))
-        write_file_atomic(self.catalog_dir, filename, content)
+        self.write_text(filename, content)
 
     def read_record(self, record_id: str = "test-a1b2", archived: bool = False):
         filename = f"{record_id}.archived.yaml" if archived else f"{record_id}.yaml"
-        return load_record(self.catalog_dir, filename)
+        return load_record(self.store, filename)
 
     def capture_output(self, func, *args, **kwargs):
         old_stdout = sys.stdout
@@ -88,7 +84,7 @@ class TestEditDialogActions(TestEditDialogBase):
         sys.stdout = StringIO()
         try:
             new_record, changes = run_edit_dialog(
-                self.catalog_dir, record, existing_ids or set(),
+                self.store, record, existing_ids or set(),
                 no_input=False, input_func=input_func)
             output = sys.stdout.getvalue()
         finally:
@@ -355,7 +351,7 @@ class TestEditDialogActions(TestEditDialogBase):
         sys.stdout = StringIO()
         try:
             new_record, changes = run_edit_dialog(
-                self.catalog_dir, record, set(), no_input=False,
+                self.store, record, set(), no_input=False,
                 input_func=input_func)
         finally:
             sys.stdout = old_stdout
@@ -438,7 +434,7 @@ class TestEditDialogCommand(TestEditDialogBase):
         ])
         try:
             code, output, error = self.capture_output(
-                edit_command, self.catalog_dir, "test-a1b2")
+                edit_command, self.store, "test-a1b2")
         finally:
             import catalogtool.commands as commands_module
             commands_module.create_input_provider = old
@@ -450,25 +446,23 @@ class TestEditDialogCommand(TestEditDialogBase):
 
     def test_finishing_without_changes_writes_nothing(self):
         self.write_record(create_valid_record())
-        path = self.catalog_dir / "test-a1b2.yaml"
-        before = path.read_bytes()
+        before = self.read_text("test-a1b2.yaml")
         old, prompts = self._patch_input([
             "",            # empty Enter finishes the menu immediately
         ])
         try:
             code, output, error = self.capture_output(
-                edit_command, self.catalog_dir, "test-a1b2")
+                edit_command, self.store, "test-a1b2")
         finally:
             import catalogtool.commands as commands_module
             commands_module.create_input_provider = old
         self.assertEqual(code, 0)
-        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.read_text("test-a1b2.yaml"), before)
         self.assertIn("No changes", output)
 
     def test_the_confirmation_can_be_refused_in_the_dialog(self):
         self.write_record(create_valid_record())
-        path = self.catalog_dir / "test-a1b2.yaml"
-        before = path.read_bytes()
+        before = self.read_text("test-a1b2.yaml")
         old, prompts = self._patch_input([
             "1",           # action: title
             "New Title",
@@ -477,12 +471,21 @@ class TestEditDialogCommand(TestEditDialogBase):
         ])
         try:
             code, output, error = self.capture_output(
-                edit_command, self.catalog_dir, "test-a1b2")
+                edit_command, self.store, "test-a1b2")
         finally:
             import catalogtool.commands as commands_module
             commands_module.create_input_provider = old
         self.assertEqual(code, 1)
-        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.read_text("test-a1b2.yaml"), before)
+
+
+# The same tests in the encrypted mode (SPEC 3.13, test set 7)
+class TestEditDialogActionsEncrypted(TestEditDialogActions):
+    MODE = "encrypted"
+
+
+class TestEditDialogCommandEncrypted(TestEditDialogCommand):
+    MODE = "encrypted"
 
 
 if __name__ == "__main__":

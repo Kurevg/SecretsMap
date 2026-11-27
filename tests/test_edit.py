@@ -13,6 +13,8 @@ from catalogtool.store import write_file_atomic
 from catalogtool.records import assemble_record_for_write, dump_yaml, load_record
 from catalogtool.validate import validate_catalog
 
+from tests.store_modes import StoreModeTestCase
+
 
 def create_valid_record(record_id: str = None, **overrides) -> dict:
     """Create a valid record for testing."""
@@ -34,14 +36,8 @@ def create_valid_record(record_id: str = None, **overrides) -> dict:
     return record
 
 
-class TestEditCommandBase(unittest.TestCase):
-    def setUp(self):
-        self.temp_dir = tempfile.mkdtemp()
-        self.catalog_dir = Path(self.temp_dir) / "catalog"
-        self.catalog_dir.mkdir()
-
-    def tearDown(self):
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
+class TestEditCommandBase(StoreModeTestCase):
+    """The tests of the edit command (they run in both modes, 3.13 set 7)."""
 
     def write_record(self, record: dict, is_archived: bool = False, raw: bool = False):
         filename = f"{record['id']}.archived.yaml" if is_archived else f"{record['id']}.yaml"
@@ -49,7 +45,7 @@ class TestEditCommandBase(unittest.TestCase):
             content = dump_yaml(record)
         else:
             content = dump_yaml(assemble_record_for_write(record))
-        write_file_atomic(self.catalog_dir, filename, content)
+        self.write_text(filename, content)
 
     def capture_output(self, func, *args, **kwargs):
         old_stdout = sys.stdout
@@ -67,7 +63,7 @@ class TestEditCommandBase(unittest.TestCase):
 
     def read_record(self, record_id: str = "test-a1b2", archived: bool = False):
         filename = f"{record_id}.archived.yaml" if archived else f"{record_id}.yaml"
-        return load_record(self.catalog_dir, filename)
+        return load_record(self.store, filename)
 
 
 class TestEditScalarOptions(TestEditCommandBase):
@@ -76,70 +72,70 @@ class TestEditScalarOptions(TestEditCommandBase):
     def test_edit_title(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", title="New Title", no_input=True)
+            edit_command, self.store, "test-a1b2", title="New Title", no_input=True)
         self.assertEqual(code, 0)
         self.assertEqual(self.read_record()["title"], "New Title")
 
     def test_edit_service(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", service="newservice", no_input=True)
+            edit_command, self.store, "test-a1b2", service="newservice", no_input=True)
         self.assertEqual(code, 0)
         self.assertEqual(self.read_record()["service"], "newservice")
 
     def test_edit_kind(self):
         self.write_record(create_valid_record(kind="bank"))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", kind="email", no_input=True)
+            edit_command, self.store, "test-a1b2", kind="email", no_input=True)
         self.assertEqual(code, 0)
         self.assertEqual(self.read_record()["kind"], "email")
 
     def test_edit_criticality(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", criticality="critical", no_input=True)
+            edit_command, self.store, "test-a1b2", criticality="critical", no_input=True)
         self.assertEqual(code, 0)
         self.assertEqual(self.read_record()["criticality"], "critical")
 
     def test_edit_notes(self):
         self.write_record(create_valid_record(notes="old notes"))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", notes="new notes", no_input=True)
+            edit_command, self.store, "test-a1b2", notes="new notes", no_input=True)
         self.assertEqual(code, 0)
         self.assertEqual(self.read_record()["notes"], "new notes")
 
     def test_edit_clears_kind_with_an_empty_string(self):
         self.write_record(create_valid_record(kind="bank"))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", kind="", no_input=True)
+            edit_command, self.store, "test-a1b2", kind="", no_input=True)
         self.assertEqual(code, 0)
         self.assertNotIn("kind", self.read_record())
 
     def test_edit_clears_notes_with_an_empty_string(self):
         self.write_record(create_valid_record(notes="old notes"))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", notes="", no_input=True)
+            edit_command, self.store, "test-a1b2", notes="", no_input=True)
         self.assertEqual(code, 0)
         self.assertNotIn("notes", self.read_record())
 
     def test_empty_title_gives_exit_code_2(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", title="", no_input=True)
+            edit_command, self.store, "test-a1b2", title="", no_input=True)
         self.assertEqual(code, 2)
         self.assertEqual(self.read_record()["title"], "Test Record")
 
     def test_empty_service_gives_exit_code_2(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", service="", no_input=True)
+            edit_command, self.store, "test-a1b2", service="", no_input=True)
         self.assertEqual(code, 2)
         self.assertEqual(self.read_record()["service"], "testservice")
 
     def test_invalid_criticality_gives_exit_code_2(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", criticality="very", no_input=True)
+            edit_command, self.store, "test-a1b2", criticality="very", no_input=True)
         self.assertEqual(code, 2)
         self.assertEqual(self.read_record()["criticality"], "trivial")
 
@@ -150,7 +146,7 @@ class TestEditMethods(TestEditCommandBase):
     def test_add_method(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             add_method=["totp:storage=vault1"], no_input=True)
         self.assertEqual(code, 0)
         methods = self.read_record()["auth_methods"]
@@ -165,7 +161,7 @@ class TestEditMethods(TestEditCommandBase):
         ]))
         self.write_record(create_valid_record("other-c3d4", title="Other"))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             add_method=["sso:via=other-c3d4"], no_input=True)
         self.assertEqual(code, 0)
         method = self.read_record()["auth_methods"][1]
@@ -179,7 +175,7 @@ class TestEditMethods(TestEditCommandBase):
             {"type": "password", "factor": "first", "role": "main", "storage": "vault1"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             add_method=["other:note=custom"], no_input=True)
         self.assertEqual(code, 2)
         self.assertEqual(len(self.read_record()["auth_methods"]), 1)
@@ -187,7 +183,7 @@ class TestEditMethods(TestEditCommandBase):
     def test_add_recovery(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             add_recovery=["recovery_codes:storage=vault1"], no_input=True)
         self.assertEqual(code, 0)
         recovery = self.read_record()["recovery"]
@@ -197,7 +193,7 @@ class TestEditMethods(TestEditCommandBase):
     def test_other_without_note_via_the_command_line_is_refused(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             add_method=["other"], no_input=True)
         self.assertEqual(code, 2)
         self.assertEqual(len(self.read_record()["auth_methods"]), 1)
@@ -208,7 +204,7 @@ class TestEditMethods(TestEditCommandBase):
             {"type": "sms", "factor": "second", "role": "main", "label": "phone-main"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             replace_method=[("1", "totp:storage=vault1")], no_input=True)
         self.assertEqual(code, 0)
         methods = self.read_record()["auth_methods"]
@@ -222,7 +218,7 @@ class TestEditMethods(TestEditCommandBase):
             {"type": "other", "factor": "first", "role": "main", "note": "old note"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             replace_method=[("0", "password:storage=vault1")], no_input=True)
         self.assertEqual(code, 0)
         method = self.read_record()["auth_methods"][0]
@@ -234,7 +230,7 @@ class TestEditMethods(TestEditCommandBase):
             {"type": "sms", "label": "phone-main"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             replace_recovery=[("0", "recovery_codes:storage=vault1")], no_input=True)
         self.assertEqual(code, 0)
         recovery = self.read_record()["recovery"]
@@ -246,7 +242,7 @@ class TestEditMethods(TestEditCommandBase):
             {"type": "sms", "factor": "second", "role": "main", "label": "phone-main"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             remove_method=["0"], no_input=True)
         self.assertEqual(code, 0)
         methods = self.read_record()["auth_methods"]
@@ -259,7 +255,7 @@ class TestEditMethods(TestEditCommandBase):
             {"type": "recovery_codes", "storage": "vault1"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             remove_recovery=["0"], no_input=True)
         self.assertEqual(code, 0)
         recovery = self.read_record()["recovery"]
@@ -274,7 +270,7 @@ class TestEditMethods(TestEditCommandBase):
             {"type": "sms", "factor": "second", "role": "main", "label": "phone-main"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             remove_method=["0", "2"], no_input=True)
         self.assertEqual(code, 0)
         methods = self.read_record()["auth_methods"]
@@ -287,7 +283,7 @@ class TestEditMethods(TestEditCommandBase):
             {"type": "totp", "factor": "second", "role": "main", "storage": "vault3"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             replace_method=[("0", "passkey:label=key-a"), ("1", "sms:label=phone-main")],
             no_input=True)
         self.assertEqual(code, 0)
@@ -298,7 +294,7 @@ class TestEditMethods(TestEditCommandBase):
     def test_index_out_of_range_gives_exit_code_2(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             remove_method=["5"], no_input=True)
         self.assertEqual(code, 2)
         self.assertEqual(len(self.read_record()["auth_methods"]), 1)
@@ -309,7 +305,7 @@ class TestEditMethods(TestEditCommandBase):
             {"type": "totp", "factor": "second", "role": "main", "storage": "vault3"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             remove_method=["0", "0"], no_input=True)
         self.assertEqual(code, 2)
         self.assertEqual(len(self.read_record()["auth_methods"]), 2)
@@ -320,7 +316,7 @@ class TestEditMethods(TestEditCommandBase):
             {"type": "totp", "factor": "second", "role": "main", "storage": "vault3"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             remove_method=["0"], replace_method=[("0", "sms:label=phone-main")],
             no_input=True)
         self.assertEqual(code, 2)
@@ -329,7 +325,7 @@ class TestEditMethods(TestEditCommandBase):
     def test_additions_are_appended_in_command_line_order(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             add_method=["totp:storage=vault1", "sms:label=phone-main"], no_input=True)
         self.assertEqual(code, 0)
         methods = self.read_record()["auth_methods"]
@@ -342,7 +338,7 @@ class TestEditMethods(TestEditCommandBase):
             {"type": "totp", "factor": "second", "role": "main", "storage": "vault3"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             remove_method=["0"], add_method=["sms:label=phone-main"], no_input=True)
         self.assertEqual(code, 0)
         methods = self.read_record()["auth_methods"]
@@ -355,7 +351,7 @@ class TestEditImmutabilityAndPreservation(TestEditCommandBase):
     def test_no_option_can_change_the_immutable_fields(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             title="New Title", service="new", kind="bank",
             criticality="critical", notes="n", no_input=True)
         self.assertEqual(code, 0)
@@ -371,7 +367,7 @@ class TestEditImmutabilityAndPreservation(TestEditCommandBase):
         record["custom_top"] = "keep me"
         self.write_record(record, raw=True)
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", title="New Title", no_input=True)
+            edit_command, self.store, "test-a1b2", title="New Title", no_input=True)
         self.assertEqual(code, 0)
         self.assertEqual(self.read_record()["custom_top"], "keep me")
 
@@ -382,7 +378,7 @@ class TestEditImmutabilityAndPreservation(TestEditCommandBase):
         ])
         self.write_record(record, raw=True)
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             add_method=["totp:storage=vault1"], no_input=True)
         self.assertEqual(code, 0)
         methods = self.read_record()["auth_methods"]
@@ -396,7 +392,7 @@ class TestEditImmutabilityAndPreservation(TestEditCommandBase):
         ])
         self.write_record(record, raw=True)
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             replace_method=[("0", "totp:storage=vault1")], no_input=True)
         self.assertEqual(code, 0)
         self.assertNotIn("custom_field", self.read_record()["auth_methods"][0])
@@ -404,17 +400,16 @@ class TestEditImmutabilityAndPreservation(TestEditCommandBase):
     def test_the_file_name_does_not_change(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", title="New Title", no_input=True)
+            edit_command, self.store, "test-a1b2", title="New Title", no_input=True)
         self.assertEqual(code, 0)
-        names = sorted(p.name for p in self.catalog_dir.iterdir())
-        self.assertEqual(names, ["test-a1b2.yaml"])
+        self.assertEqual(self.record_names(), ["test-a1b2.yaml"])
 
     def test_the_key_order_and_the_quoted_dates_are_kept(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", title="New Title", no_input=True)
+            edit_command, self.store, "test-a1b2", title="New Title", no_input=True)
         self.assertEqual(code, 0)
-        content = (self.catalog_dir / "test-a1b2.yaml").read_text(encoding="utf-8")
+        content = self.read_text("test-a1b2.yaml")
         self.assertIn("created: '2024-03-01'", content)
         keys = [line.split(":")[0] for line in content.split("\n") if line and not line.startswith((" ", "-"))]
         self.assertEqual(keys[:7], ["schema_version", "id", "title", "service",
@@ -425,22 +420,21 @@ class TestEditImmutabilityAndPreservation(TestEditCommandBase):
                                      archive={"date": "2025-01-15", "reason": "no longer used"})
         self.write_record(record, is_archived=True)
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", title="New Title", no_input=True)
+            edit_command, self.store, "test-a1b2", title="New Title", no_input=True)
         self.assertEqual(code, 0)
         edited = self.read_record(archived=True)
         self.assertEqual(edited["archive"]["date"], "2025-01-15")
         self.assertEqual(edited["archive"]["reason"], "no longer used")
         self.assertEqual(edited["status"], "archived")
         # The file name stays the same
-        names = sorted(p.name for p in self.catalog_dir.iterdir())
-        self.assertEqual(names, ["test-a1b2.archived.yaml"])
+        self.assertEqual(self.record_names(), ["test-a1b2.archived.yaml"])
 
     def test_editing_an_archived_record_prints_the_expected_w_codes(self):
         record = create_valid_record(status="archived", criticality="critical",
                                      archive={"date": "2025-01-15", "reason": "no longer used"})
         self.write_record(record, is_archived=True)
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", title="New Title", no_input=True)
+            edit_command, self.store, "test-a1b2", title="New Title", no_input=True)
         self.assertEqual(code, 0)
         self.assertIn("W04", output)
 
@@ -450,32 +444,31 @@ class TestEditRefusalsAndReports(TestEditCommandBase):
 
     def test_a_missing_record_gives_exit_code_1(self):
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "nope-a1b2", title="x", no_input=True)
+            edit_command, self.store, "nope-a1b2", title="x", no_input=True)
         self.assertEqual(code, 1)
         self.assertIn("not found", error)
 
     def test_an_unreadable_record_gives_exit_code_1(self):
-        (self.catalog_dir / "test-a1b2.yaml").write_bytes(b"\xff\xfe")
+        self.write_text("test-a1b2.yaml", "invalid: yaml: [")
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", title="x", no_input=True)
+            edit_command, self.store, "test-a1b2", title="x", no_input=True)
         self.assertEqual(code, 1)
         self.assertIn("unreadable", error)
 
     def test_an_e_error_writes_nothing(self):
         """A via to a missing ID is refused (E12) and nothing is written."""
         self.write_record(create_valid_record())
-        path = self.catalog_dir / "test-a1b2.yaml"
-        before = path.read_bytes()
+        before = self.read_text("test-a1b2.yaml")
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             add_method=["sso:via=missing-a1b2"], no_input=True)
         self.assertEqual(code, 1)
-        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.read_text("test-a1b2.yaml"), before)
 
     def test_the_change_summary_is_printed(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", title="New Title", no_input=True)
+            edit_command, self.store, "test-a1b2", title="New Title", no_input=True)
         self.assertEqual(code, 0)
         self.assertIn("Changes", output)
         self.assertIn("title", output)
@@ -484,7 +477,7 @@ class TestEditRefusalsAndReports(TestEditCommandBase):
     def test_the_summary_lists_the_added_methods(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2",
+            edit_command, self.store, "test-a1b2",
             add_method=["totp:storage=vault1"], no_input=True)
         self.assertEqual(code, 0)
         self.assertIn("added", output)
@@ -495,14 +488,14 @@ class TestEditRefusalsAndReports(TestEditCommandBase):
             {"type": "password", "factor": "first", "role": "main", "storage": "vault3"},
         ]))
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", remove_method=["0"], no_input=True)
+            edit_command, self.store, "test-a1b2", remove_method=["0"], no_input=True)
         self.assertEqual(code, 0)
         self.assertIn("removed", output)
 
     def test_the_validate_report_is_printed_after_success(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", title="New Title", no_input=True)
+            edit_command, self.store, "test-a1b2", title="New Title", no_input=True)
         self.assertEqual(code, 0)
         self.assertIn("records 1", output)
         self.assertIn("errors 0", output)
@@ -510,28 +503,32 @@ class TestEditRefusalsAndReports(TestEditCommandBase):
     def test_no_change_parameter_under_no_input_gives_exit_code_2(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", no_input=True)
+            edit_command, self.store, "test-a1b2", no_input=True)
         self.assertEqual(code, 2)
 
     def test_atomicity_a_failed_write_leaves_the_original_file(self):
+        """
+        The write goes through the store: a failing write leaves the
+        original file untouched (Stage 2: the store object).
+        """
         self.write_record(create_valid_record())
-        path = self.catalog_dir / "test-a1b2.yaml"
-        before = path.read_bytes()
+        before = self.read_text("test-a1b2.yaml")
         import catalogtool.commands as commands_module
-        old_write = commands_module.write_file_atomic
-        def failing_write(*args, **kwargs):
+        store_class = type(self.store)
+        old_write = store_class.write
+        def failing_write(self, name, text):
             raise commands_module.StoreError("simulated failure")
-        commands_module.write_file_atomic = failing_write
+        store_class.write = failing_write
         try:
             code, output, error = self.capture_output(
-                edit_command, self.catalog_dir, "test-a1b2", title="New Title", no_input=True)
+                edit_command, self.store, "test-a1b2", title="New Title", no_input=True)
         finally:
-            commands_module.write_file_atomic = old_write
+            store_class.write = old_write
         self.assertEqual(code, 1)
-        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.read_text("test-a1b2.yaml"), before)
         # No temporary file is left behind
-        self.assertEqual(sorted(p.name for p in self.catalog_dir.iterdir()),
-                         ["test-a1b2.yaml"])
+        self.assertEqual(self.temp_files(), [])
+        self.assertEqual(self.record_names(), ["test-a1b2.yaml"])
 
 
 class TestEditConfirmation(TestEditCommandBase):
@@ -558,7 +555,7 @@ class TestEditConfirmation(TestEditCommandBase):
         old, prompts = self._patch_input([""])
         try:
             code, output, error = self.capture_output(
-                edit_command, self.catalog_dir, "test-a1b2", title="New Title")
+                edit_command, self.store, "test-a1b2", title="New Title")
         finally:
             import catalogtool.commands as commands_module
             commands_module.create_input_provider = old
@@ -568,23 +565,22 @@ class TestEditConfirmation(TestEditCommandBase):
 
     def test_the_confirmation_can_be_refused(self):
         self.write_record(create_valid_record())
-        path = self.catalog_dir / "test-a1b2.yaml"
-        before = path.read_bytes()
+        before = self.read_text("test-a1b2.yaml")
         old, prompts = self._patch_input(["n"])
         try:
             code, output, error = self.capture_output(
-                edit_command, self.catalog_dir, "test-a1b2", title="New Title")
+                edit_command, self.store, "test-a1b2", title="New Title")
         finally:
             import catalogtool.commands as commands_module
             commands_module.create_input_provider = old
         self.assertEqual(code, 1)
-        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.read_text("test-a1b2.yaml"), before)
         self.assertTrue(any("Apply?" in prompt for prompt in prompts))
 
     def test_under_no_input_there_is_no_question(self):
         self.write_record(create_valid_record())
         code, output, error = self.capture_output(
-            edit_command, self.catalog_dir, "test-a1b2", title="New Title", no_input=True)
+            edit_command, self.store, "test-a1b2", title="New Title", no_input=True)
         self.assertEqual(code, 0)
         self.assertNotIn("Apply?", output)
         # The summary is printed even under --no-input
@@ -672,6 +668,27 @@ class TestEditParameterParsing(unittest.TestCase):
         args = self.parser.parse_args(["--catalog", "/tmp/cat", "--no-input", "edit", "x-a1b2"])
         self.assertEqual(args.catalog, "/tmp/cat")
         self.assertTrue(args.no_input)
+
+
+# The same tests in the encrypted mode (SPEC 3.13, test set 7)
+class TestEditScalarOptionsEncrypted(TestEditScalarOptions):
+    MODE = "encrypted"
+
+
+class TestEditMethodsEncrypted(TestEditMethods):
+    MODE = "encrypted"
+
+
+class TestEditImmutabilityAndPreservationEncrypted(TestEditImmutabilityAndPreservation):
+    MODE = "encrypted"
+
+
+class TestEditRefusalsAndReportsEncrypted(TestEditRefusalsAndReports):
+    MODE = "encrypted"
+
+
+class TestEditConfirmationEncrypted(TestEditConfirmation):
+    MODE = "encrypted"
 
 
 if __name__ == "__main__":

@@ -13,6 +13,8 @@ from catalogtool.store import write_file_atomic
 from catalogtool.records import assemble_record_for_write, dump_yaml
 from catalogtool.validate import validate_catalog
 
+from tests.store_modes import StoreModeTestCase
+
 
 def create_valid_record(record_id: str = None, **overrides) -> dict:
     """Create a valid record for testing."""
@@ -32,19 +34,11 @@ def create_valid_record(record_id: str = None, **overrides) -> dict:
     return record
 
 
-class TestShowCommand(unittest.TestCase):
-    def setUp(self):
-        self.temp_dir = tempfile.mkdtemp()
-        self.catalog_dir = Path(self.temp_dir) / "catalog"
-        self.catalog_dir.mkdir()
-
-    def tearDown(self):
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
-
+class TestShowCommand(StoreModeTestCase):
     def write_record(self, record: dict, is_archived: bool = False):
         filename = f"{record['id']}.archived.yaml" if is_archived else f"{record['id']}.yaml"
         content = dump_yaml(assemble_record_for_write(record))
-        write_file_atomic(self.catalog_dir, filename, content)
+        self.write_text(filename, content)
 
     def capture_output(self, func, *args, **kwargs):
         old_stdout = sys.stdout
@@ -82,7 +76,7 @@ class TestShowCommand(unittest.TestCase):
             ],
         )
         self.write_record(record)
-        code, output, error = self.capture_output(show_command, self.catalog_dir, "test-a1b2")
+        code, output, error = self.capture_output(show_command, self.store, "test-a1b2")
         self.assertEqual(code, 0)
         for expected in ("test-a1b2", "Main Bank", "examplebank", "bank",
                          "active", "critical", "2024-03-01", "some notes"):
@@ -100,7 +94,7 @@ class TestShowCommand(unittest.TestCase):
             archive={"date": "2025-01-15", "reason": "no longer used"},
         )
         self.write_record(record, is_archived=True)
-        code, output, error = self.capture_output(show_command, self.catalog_dir, "test-a1b2")
+        code, output, error = self.capture_output(show_command, self.store, "test-a1b2")
         self.assertEqual(code, 0)
         self.assertIn("archive", output)
         self.assertIn("2025-01-15", output)
@@ -123,7 +117,7 @@ class TestShowCommand(unittest.TestCase):
             ],
         )
         self.write_record(record)
-        code, output, error = self.capture_output(show_command, self.catalog_dir, "test-a1b2")
+        code, output, error = self.capture_output(show_command, self.store, "test-a1b2")
         self.assertEqual(code, 0)
         lines = output.split("\n")
         auth_lines = [ln for ln in lines if ln.strip().startswith("[")]
@@ -139,7 +133,7 @@ class TestShowCommand(unittest.TestCase):
     def test_show_empty_section_prints_none(self):
         record = create_valid_record("test-a1b2", auth_methods=[], recovery=[])
         self.write_record(record)
-        code, output, error = self.capture_output(show_command, self.catalog_dir, "test-a1b2")
+        code, output, error = self.capture_output(show_command, self.store, "test-a1b2")
         self.assertEqual(code, 0)
         self.assertIn("(none)", output)
         self.assertEqual(output.count("(none)"), 2)
@@ -151,8 +145,8 @@ class TestShowCommand(unittest.TestCase):
         record["description"] = "unknown field"
         record["custom_top"] = "another unknown field"
         # Written raw: the write layer never emits the removed fields
-        write_file_atomic(self.catalog_dir, "test-a1b2.yaml", dump_yaml(record))
-        code, output, error = self.capture_output(show_command, self.catalog_dir, "test-a1b2")
+        self.write_text("test-a1b2.yaml", dump_yaml(record))
+        code, output, error = self.capture_output(show_command, self.store, "test-a1b2")
         self.assertEqual(code, 0)
         self.assertIn("description", output)
         self.assertIn("custom_top", output)
@@ -161,21 +155,25 @@ class TestShowCommand(unittest.TestCase):
         record = create_valid_record("test-a1b2", auth_methods=[
             {"type": "password", "storage": "vault3", "required": True},
         ])
-        write_file_atomic(self.catalog_dir, "test-a1b2.yaml", dump_yaml(record))
-        code, output, error = self.capture_output(show_command, self.catalog_dir, "test-a1b2")
+        self.write_text("test-a1b2.yaml", dump_yaml(record))
+        code, output, error = self.capture_output(show_command, self.store, "test-a1b2")
         self.assertEqual(code, 0)
         self.assertIn("required", output)
 
     # --- refusals ----------------------------------------------------------
 
     def test_show_refuses_a_missing_record(self):
-        code, output, error = self.capture_output(show_command, self.catalog_dir, "nope-a1b2")
+        code, output, error = self.capture_output(show_command, self.store, "nope-a1b2")
         self.assertEqual(code, 1)
         self.assertIn("not found", error)
 
     def test_show_refuses_an_unreadable_record(self):
+        if self.MODE == "encrypted":
+            # The container holds only UTF-8 strings: an unreadable record
+            # cannot exist in the encrypted mode.
+            self.skipTest("the encrypted mode cannot hold an unreadable record")
         (self.catalog_dir / "test-a1b2.yaml").write_bytes(b"\xff\xfe")
-        code, output, error = self.capture_output(show_command, self.catalog_dir, "test-a1b2")
+        code, output, error = self.capture_output(show_command, self.store, "test-a1b2")
         self.assertEqual(code, 1)
         self.assertIn("unreadable", error)
 
@@ -184,17 +182,17 @@ class TestShowCommand(unittest.TestCase):
     def test_show_writes_nothing(self):
         record = create_valid_record("test-a1b2")
         self.write_record(record)
-        path = self.catalog_dir / "test-a1b2.yaml"
+        path = self.record_path("test-a1b2.yaml")
         before = path.read_bytes()
-        before_names = sorted(p.name for p in self.catalog_dir.iterdir())
-        code, output, error = self.capture_output(show_command, self.catalog_dir, "test-a1b2")
+        before_names = sorted(p.name for p in path.parent.iterdir())
+        code, output, error = self.capture_output(show_command, self.store, "test-a1b2")
         self.assertEqual(code, 0)
         self.assertEqual(path.read_bytes(), before)
-        self.assertEqual(sorted(p.name for p in self.catalog_dir.iterdir()), before_names)
+        self.assertEqual(sorted(p.name for p in path.parent.iterdir()), before_names)
 
     def test_show_prints_no_validate_report(self):
         self.write_record(create_valid_record("test-a1b2"))
-        code, output, error = self.capture_output(show_command, self.catalog_dir, "test-a1b2")
+        code, output, error = self.capture_output(show_command, self.store, "test-a1b2")
         self.assertEqual(code, 0)
         self.assertNotIn("errors 0, warnings 0", output)
 
@@ -214,14 +212,14 @@ class TestShowCommand(unittest.TestCase):
         )
         self.write_record(record)
 
-        messages, _ = validate_catalog(self.catalog_dir)
+        messages, _ = validate_catalog(self.store)
         fields = [m.field for m in messages if m.code in ("E10", "E11")]
         # The error is in the second auth_methods method -> index 1
         self.assertIn("auth_methods[1].label", fields)
         # The error is in the first recovery method -> index 0
         self.assertIn("recovery[0].label", fields)
 
-        code, output, error = self.capture_output(show_command, self.catalog_dir, "test-a1b2")
+        code, output, error = self.capture_output(show_command, self.store, "test-a1b2")
         self.assertEqual(code, 0)
         lines = output.split("\n")
         auth_lines = [ln for ln in lines if ln.strip().startswith("[")]
@@ -229,6 +227,11 @@ class TestShowCommand(unittest.TestCase):
         self.assertIn("[0] password", auth_lines[0])
         self.assertIn("[1] sms", auth_lines[1])
         self.assertIn("[0] sms", auth_lines[2])
+
+
+# The same tests in the encrypted mode (SPEC 3.13, test set 7)
+class TestShowCommandEncrypted(TestShowCommand):
+    MODE = "encrypted"
 
 
 if __name__ == "__main__":

@@ -486,22 +486,24 @@ def _validate_archived_warnings(record: Dict[str, Any], record_id: str,
                         f"the archived record is referenced from active record {other_id}", False))
 
 
-def validate_catalog(catalog_dir) -> Tuple[List[ValidationMessage], Dict[str, Dict[str, Any]]]:
+def validate_catalog(catalog) -> Tuple[List[ValidationMessage], Dict[str, Dict[str, Any]]]:
     """
     Validate entire catalog.
+    Accepts a store object or a path (plain-folder mode).
     Returns (messages, records_dict) where records_dict maps id -> record.
     """
-    from .store import list_record_files, is_record_file, is_ignored_file
+    from .store import list_record_files, is_record_file, as_store
     from .records import load_record
-    import os
+    
+    store = as_store(catalog)
     
     # First pass: load all records
     loaded_records = []  # list of (record, filename, status)
     file_errors = []  # (filename, error_message)
     
-    for filename, status in list_record_files(catalog_dir):
+    for filename, status in list_record_files(store):
         try:
-            record = load_record(catalog_dir, filename)
+            record = load_record(store, filename)
             loaded_records.append((record, filename, status))
         except Exception as e:
             # E01: File unreadable
@@ -520,7 +522,7 @@ def validate_catalog(catalog_dir) -> Tuple[List[ValidationMessage], Dict[str, Di
     
     # Check E05: Duplicate IDs (by filename)
     id_counts = {}
-    for filename, status in list_record_files(catalog_dir):
+    for filename, status in list_record_files(store):
         record_id = filename
         if filename.endswith(".archived.yaml"):
             record_id = filename[:-len(".archived.yaml")]
@@ -534,21 +536,10 @@ def validate_catalog(catalog_dir) -> Tuple[List[ValidationMessage], Dict[str, Di
                 f"duplicate ID: found {count} files with this ID", True))
     
     # W03: Extra files in catalog (not matching record pattern, including *.sync-conflict-*)
-    # Scan all files in directory
-    try:
-        for entry in os.scandir(catalog_dir):
-            if not entry.is_file():
-                continue
-            filename = entry.name
-            # Ignore dotfiles and *.tmp per SPEC
-            if filename.startswith(".") or filename.endswith(".tmp"):
-                continue
-            if not is_record_file(filename):
-                # This is an extra file (including *.sync-conflict-*)
-                file_errors.append(ValidationMessage("W03", filename, "file", 
-                    f"extra file in the catalog: {filename}", False))
-    except OSError:
-        pass  # Directory not accessible
+    # In the encrypted mode the container holds only record names, so W03 cannot arise.
+    for filename in store.extra_files():
+        file_errors.append(ValidationMessage("W03", filename, "file", 
+            f"extra file in the catalog: {filename}", False))
     
     # Second pass: validate each loaded record
     all_messages = file_errors[:]
@@ -584,12 +575,14 @@ def format_validation_report(messages: List[ValidationMessage],
     return "\n".join(lines)
 
 
-def validate_command(catalog_dir, strict: bool = False) -> int:
+def validate_command(catalog, strict: bool = False) -> int:
     """
     Run validate command.
     Returns exit code: 0 (no errors), 1 (errors or strict with warnings), 2 (invalid params).
     """
-    messages, records = validate_catalog(catalog_dir)
+    from .store import as_store
+    store = as_store(catalog)
+    messages, records = validate_catalog(store)
     report = format_validation_report(messages, records)
     print(report)
     

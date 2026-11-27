@@ -1,8 +1,10 @@
-Account Catalog — Stage 1 (revision 3)
+Account Catalog — Stage 2 (revision 4)
 
 A CLI utility for managing an account catalog. Stores account metadata, including authentication methods, recovery methods, criticality, and status.
 
-⚠️ Important: Until Stage 2, the catalog is stored in plaintext. Use test data only. Real passwords and secrets must never be included in catalog entries.
+The catalog is stored in one of two modes: a folder with plain YAML files (the plain-folder mode, for test data) or one encrypted file (the encrypted mode, the real data). The type of the path chooses the mode.
+
+⚠️ Important: The plain-folder mode and `decrypt-catalog` write plaintext to the disk. With real data use the encrypted mode only, and never on Android, where the storage of the application may not be encrypted.
 
 Installation
 
@@ -14,8 +16,10 @@ cd catalog-scripts
 # Install dependencies
 pip install -r requirements.txt
 # or
-pip install PyYAML
+pip install PyYAML pyrage
 
+
+`pyrage` is needed only for the encrypted mode. It is imported in exactly one file (`catalogtool/protect/age_cipher.py`) and only when a command really encrypts or decrypts. The plain-folder mode and the whole test suite work without it.
 
 Configuration
 
@@ -27,7 +31,7 @@ Environment variable: CATALOG_DIR
 CATALOG_DIR=/path/to/catalog
 
 
-The .env file is device-specific (paths differ between Windows and Android). Exclude it from synchronization. It stores the path only; encryption keys for Stage 2 must not be stored there.
+The .env file is device-specific (paths differ between Windows and Android). Exclude it from synchronization. It stores the path only; no passphrase and no key may ever be written there.
 
 Example .env setup:
 
@@ -36,15 +40,37 @@ cp .env.example .env
 # Edit CATALOG_DIR
 
 
-The data directory must already exist — the utility does not create it.
+The path must already exist — the utility does not create it. The only exceptions are `encrypt-catalog`, which creates its destination file, and `decrypt-catalog`, which needs an existing empty folder.
+
+The Two Modes
+
+The type of the path chooses the mode. Nothing else has to be configured.
+
+Plain-folder mode (the path is a folder)
+
+The records are stored as plain YAML files, one file per record. Every run prints one warning line that the catalog is stored in plaintext. Use this mode with fictional test data only, and not on Android.
+
+Encrypted mode (the path is a file)
+
+The whole catalog is stored in one file in the [age](https://github.com/FiloSottile/age) format (passphrase mode, scrypt). The decrypted catalog exists only in the memory of the running process; there are no temporary files with plaintext.
+
+The tool checks before asking the passphrase that the path exists, that it is a regular file, and that its content begins with the line `age-encryption.org/v1`. Otherwise the error "not an encrypted catalog" is printed, the passphrase is not requested, and the exit code is 1. The file may have any name; `catalog.age.prev` can be opened the same way.
 
 Data Directory Structure
+
+Plain-folder mode:
 
 catalog/
   gmail-m3q9.yaml           # active entry
   bank-x7k2.yaml
   forum-a1b2.archived.yaml  # archived entry
   .stignore                 # user-created, contains: *.tmp
+
+
+Encrypted mode:
+
+catalog.age          # the working file
+catalog.age.prev     # the state at the start of the session
 
 
 Files and directories starting with a dot (such as .stfolder and .stversions), as well as *.tmp files, are ignored.
@@ -521,6 +547,101 @@ python catalog.py archive gmail-m3q9 --reason "no longer used" --neutralized
 # Delete an entry with confirmation
 python catalog.py delete forum-a1b2 --confirm forum-a1b2
 
+Encrypted Mode Commands (Stage 2)
+
+catalog encrypt-catalog SRC_DIR DST_FILE
+
+Creates the encrypted catalog. `SRC_DIR` is a plain-folder catalog, `DST_FILE` is the encrypted file to create; `--catalog` is ignored (the command takes its own paths).
+
+The source folder is validated first: the errors (E codes) stop the command, the warnings are shown. Unreadable files are errors. The destination must not exist yet.
+
+The new passphrase is asked (entered twice, see the passphrase rules below). Only the record files go into the encrypted file; the other files of the folder are not touched. The file is written and then verified: every file is decrypted and compared with the content in the folder.
+
+In the normal mode the tool then offers to delete the source record files. Type the word `delete` (lower case) to confirm; anything else keeps them. Only the included record files are deleted, and the folder is removed only when it is empty afterwards. Under `--no-input` nothing is offered and nothing is deleted.
+
+Finally a reminder is printed: deleting does not erase the data on SSD and flash storage, and the copies elsewhere remain.
+
+An empty source folder gives an empty encrypted catalog. This is the documented way to create a new catalog; there is no `init` command.
+
+bash
+# Create a new encrypted catalog
+mkdir -p ~/my-catalog
+python catalog.py encrypt-catalog ~/my-catalog ~/my-catalog.age
+
+catalog decrypt-catalog SRC_FILE DST_DIR
+
+Writes the decrypted records into a folder. `SRC_FILE` is the encrypted file, `DST_DIR` is the folder to write; `--catalog` is ignored.
+
+`DST_DIR` must exist and be empty, otherwise the command refuses. The passphrase is asked, then the user has to type the word `decrypt` (lower case). This confirmation is always interactive: `--no-input` does not bypass it, and without a terminal the exit code is 1. Before the confirmation a warning is printed that the records will be written to disk in plaintext. The source file is not changed.
+
+catalog change-passphrase
+
+Changes the passphrase of the encrypted catalog. The catalog is opened with the current passphrase, then the new one is asked (entered twice).
+
+The file is written with the new passphrase. `<name>.prev` is **not** deleted: after the change it holds the state before the change, encrypted with the **old** passphrase, so it can still be opened with the old passphrase. A later save in a new session replaces it with a state encrypted with the new passphrase.
+
+A reminder is printed: if the old passphrase was compromised, `<name>.prev` and every other old copy of the file stay readable with it.
+
+catalog shell
+
+Opens a session: the catalog is opened once (one passphrase) and the commands are then read in the command-line syntax above, without `--catalog`, and executed in the same process.
+
+The session accepts the commands of the list above and `change-passphrase`. It refuses `encrypt-catalog`, `decrypt-catalog` and `shell`. Exit with `exit`, `quit` or Ctrl+D. In the plain-folder mode it works without a passphrase.
+
+**Timeout: 7 minutes of inactivity** (`SESSION_TIMEOUT_SECONDS = 420`). The timer is held while a command runs and restarted after it. On expiry the catalog and the passphrase are dropped from memory; the next command asks for the passphrase again and opens the catalog again (a new session). After a failed write the in-memory state is discarded and reloaded from the disk.
+
+Passphrase
+
+The passphrase is the only secret. The rules:
+
+The passphrase is asked only interactively (`getpass`, without echo) at every run of a command and at the start of a session. It is never taken from arguments, the environment, a file or the standard input. `--no-input` does not remove the request. Without a terminal the exit code is 1.
+
+When the passphrase is created or changed it is entered twice and the entries must match. The hard minimum is 20 characters; a shorter one is rejected and asked again. The number of attempts is not limited.
+
+Warnings without refusal:
+
+fewer than 6 words (the separators are the space and the hyphen);
+non-ASCII characters (ASCII is recommended, so that the phrase does not depend on keyboard layouts and Unicode forms);
+leading or trailing whitespace.
+
+The passphrase is not normalized and not trimmed.
+
+The passphrase never appears in messages, tracebacks, logs or the shell history. It is not stored in the catalog, in KeePass or anywhere in digital form together with the catalog. Keep a spare copy offline only (for example on paper).
+
+A wrong passphrase and a damaged file are not distinguished: the message is "wrong passphrase or damaged file", the exit code is 1, and nothing of the content is printed.
+
+Operating Rules and Scenarios
+
+Creating a catalog: make an empty folder, run `encrypt-catalog` on it, then work with the resulting file.
+
+Copies and backups: the project makes no backups and does not move files. Keep at least one copy of the encrypted file off the main device and the passphrase offline. The encrypted file may be placed anywhere, including cloud storage, provided the passphrase is strong.
+
+`.prev` and temporary files: `<name>.prev` lies next to the working file; the tool deletes the `*.tmp` files itself. If a synchronization tool picks up the folder, `*.tmp` should be excluded (as below).
+
+Conflicting copies: the tool neither looks for them nor uses them. Any copy can be opened with `--catalog`. Replacing the file with an older valid version is not detected. Without the passphrase nobody can create a file that the tool accepts: a substituted file gives an open error.
+
+Console and history: the command output reaches the terminal history; the values given as command-line options (for example the `--title` or `--notes` options of `edit`) reach the shell history, so the dialog is preferred for anything sensitive. The swap file and hibernation of Windows should be encrypted with operating system means. On Android the on-screen keyboard is outside the control of the tool; a keyboard without cloud features is preferable for the passphrase.
+
+Android: do not use the plain-folder mode or `decrypt-catalog` with real data.
+
+Scenario	What happens and what to do
+Lost device	The file is encrypted; the passphrase protects it. If the passphrase may be compromised, run `change-passphrase` elsewhere; the copies of the old file on other devices stay readable with the old passphrase
+Compromised device (malware)	Reading the file from the disk gives nothing. Intercepting the passphrase or reading the memory is out of the model
+Lost passphrase	Cannot be recovered; this is deliberate. Only the offline copy helps
+Damaged file	Use `<name>.prev` (after a passphrase change it opens with the old passphrase) or your own copy. The reference tool `age` can decrypt the file too (`age -d`)
+Mistake while editing	`<name>.prev` holds the state at the start of the session; replace the working file with it by hand. Do it right away: a save in a new session overwrites `<name>.prev`
+Old passphrase compromised after a change	`<name>.prev` and all copies of the old file open with it; delete `<name>.prev` by hand if needed
+
+Threat Model, Strength and Accepted Risks
+
+In the model: malware that reads files on disk; leak or loss of a copy of the file; loss of a device; network attacks (the tool makes no network connections).
+
+Out of the model: malware that is active while the passphrase is typed or while the catalog is in memory (keylogger, reading the process memory); the swap file and hibernation of the operating system; a targeted intrusion. Python does not guarantee that memory is wiped: on exit and on timeout the references are dropped, the bytes are not overwritten. This is an accepted risk.
+
+Strength: the file can be attacked offline, so its strength is the strength of the passphrase. scrypt slows the guessing down but does not replace length. The catalog holds no secrets: a leak reveals the map of your accounts, not access to them.
+
+No assumption is made about the protection of the device. The protection of the catalog does not depend on the encryption of the device storage or on the screen lock. Consequence: the plain-folder mode and `decrypt-catalog` write plaintext to storage that may be unencrypted; with real data they must not be used on Android.
+
 Synchronization
 
 Recommended .stignore configuration for Syncthing:
@@ -530,14 +651,16 @@ Recommended .stignore configuration for Syncthing:
 
 This excludes temporary files created during atomic writes (.<name>.tmp).
 
-Security (Stage 1)
+Security (Stage 2)
 
 Secrets must never be included in entries: there are no fields for passwords, TOTP secrets, etc. The notes and note fields must not contain secrets either.
 
 A label is an opaque name, never a real number or a secret.
 
 The utility does not display entry contents except for the fields explicitly specified by commands. show prints the whole entry on request, and edit always prints a summary of its changes before writing.
-The catalog is stored in plaintext until Stage 2. Use test data only.
+In the encrypted mode the records exist in plaintext only in the memory of the running process. The plain-folder mode and `decrypt-catalog` write plaintext to the disk: use them with test data only, and never on Android with real data.
+The passphrase is asked only through `getpass`, never from the arguments, the environment, a file or the standard input. It never appears in the output, the logs, the tracebacks, the temporary files or the history.
+No logs are written and no temporary files are created outside the directory of the catalog file.
 No network connections are made.
 
 Development
@@ -555,7 +678,38 @@ python -m compileall catalog-scripts
 
 Dependencies
 
-Standard library only, plus PyYAML (using yaml.SafeLoader, without libyaml).
+Standard library only, plus PyYAML (using yaml.SafeLoader, without libyaml) and `pyrage` (only for the encrypted mode, imported in exactly one file: `catalogtool/protect/age_cipher.py`).
+
+Verification on Devices
+
+The open items of the specification are checked on the devices by hand. Run the commands below on every device where the catalog is used and note the results.
+
+1. The version of `pyrage` on the device:
+
+bash
+pip show pyrage
+
+
+2. `getpass` without echo in Termux (the passphrase must not be visible while it is typed):
+
+bash
+python -c "import getpass; print('OK', len(getpass.getpass('Passphrase: ')))"
+
+
+3. `os.fsync` in the Android shared storage (the command must not raise):
+
+bash
+python -c "import os; f=open('catalog.age','ab'); f.write(b''); f.flush(); os.fsync(f.fileno()); print('fsync OK')"
+
+
+4. A catalog file of this scheme opens with the reference `age` binary (the passphrase is asked by `age` itself):
+
+bash
+age -d -p catalog.age > decrypted.json
+head -c 120 decrypted.json; echo
+
+
+The reference tool `age` is not needed by the utility; it is only the recovery tool for a damaged file. The `age` binary in Termux was not checked and is not needed.
 
 License
 

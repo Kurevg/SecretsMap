@@ -15,20 +15,18 @@ from catalogtool.store import write_file_atomic
 from catalogtool.records import assemble_record_for_write, dump_yaml
 from catalogtool.validate import validate_catalog
 
+from tests.store_modes import StoreModeTestCase
 
-class TestArchiveCommand(unittest.TestCase):
-    def setUp(self):
-        self.temp_dir = tempfile.mkdtemp()
-        self.catalog_dir = Path(self.temp_dir) / "catalog"
-        self.catalog_dir.mkdir()
-    
-    def tearDown(self):
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
-    
+from tests.store_modes import StoreModeTestCase
+
+
+class TestArchiveCommand(StoreModeTestCase):
+    """The archive command (the tests run in both modes, 3.13 set 7)."""
+
     def write_record(self, record: dict, is_archived: bool = False):
         content = dump_yaml(assemble_record_for_write(record))
         filename = f"{record['id']}.archived.yaml" if is_archived else f"{record['id']}.yaml"
-        write_file_atomic(self.catalog_dir, filename, content)
+        self.write_text(filename, content)
     
     def capture_output(self, func, *args, **kwargs):
         old_stdout = sys.stdout
@@ -66,22 +64,20 @@ class TestArchiveCommand(unittest.TestCase):
         self.write_record(record)
         
         code, output, error = self.capture_output(
-            archive_command, self.catalog_dir, "test-a1b2",
+            archive_command, self.store, "test-a1b2",
             reason="test reason", neutralized=True, no_input=True
         )
         self.assertEqual(code, 0)
         self.assertIn("Record archived", output)
         
         # Check archived file exists
-        archived_file = self.catalog_dir / "test-a1b2.archived.yaml"
-        self.assertTrue(archived_file.exists())
+        self.assertTrue(self.exists("test-a1b2.archived.yaml"))
         
         # Check active file deleted
-        active_file = self.catalog_dir / "test-a1b2.yaml"
-        self.assertFalse(active_file.exists())
+        self.assertFalse(self.exists("test-a1b2.yaml"))
         
         # Check archived record content
-        messages, records = validate_catalog(self.catalog_dir)
+        messages, records = validate_catalog(self.store)
         archived_record = records["test-a1b2"]
         self.assertEqual(archived_record["status"], "archived")
         self.assertEqual(archived_record["criticality"], "trivial")
@@ -103,12 +99,12 @@ class TestArchiveCommand(unittest.TestCase):
         self.write_record(record)
         
         code, output, error = self.capture_output(
-            archive_command, self.catalog_dir, "test-a1b2",
+            archive_command, self.store, "test-a1b2",
             reason="test reason", neutralized=False, no_input=True
         )
         self.assertEqual(code, 0)  # Warnings don't cause exit code 1
         
-        messages, records = validate_catalog(self.catalog_dir)
+        messages, records = validate_catalog(self.store)
         archived_record = records["test-a1b2"]
         
         # W04 should NOT trigger because archive command sets criticality=trivial
@@ -133,12 +129,12 @@ class TestArchiveCommand(unittest.TestCase):
         self.write_record(record)
         
         code, output, error = self.capture_output(
-            archive_command, self.catalog_dir, "test-a1b2",
+            archive_command, self.store, "test-a1b2",
             reason="test reason", neutralized=False, no_input=True
         )
         self.assertEqual(code, 0)
         
-        messages, records = validate_catalog(self.catalog_dir)
+        messages, records = validate_catalog(self.store)
         archived_record = records["test-a1b2"]
         self.assertEqual(archived_record["archive"]["reason"],
                          "test reason (previous criticality: useful)")
@@ -149,12 +145,12 @@ class TestArchiveCommand(unittest.TestCase):
         self.write_record(record)
         
         code, output, error = self.capture_output(
-            archive_command, self.catalog_dir, "test-a1b2",
+            archive_command, self.store, "test-a1b2",
             reason="test reason", neutralized=False, no_input=True
         )
         self.assertEqual(code, 0)
         
-        messages, records = validate_catalog(self.catalog_dir)
+        messages, records = validate_catalog(self.store)
         archived_record = records["test-a1b2"]
         self.assertEqual(archived_record["archive"]["reason"], "test reason")
 
@@ -169,12 +165,12 @@ class TestArchiveCommand(unittest.TestCase):
         self.write_record(record)
         
         code, output, error = self.capture_output(
-            archive_command, self.catalog_dir, "test-a1b2",
+            archive_command, self.store, "test-a1b2",
             reason="test reason", neutralized=True, no_input=True
         )
         self.assertEqual(code, 0)
         
-        messages, records = validate_catalog(self.catalog_dir)
+        messages, records = validate_catalog(self.store)
         archived_record = records["test-a1b2"]
         for m in archived_record["auth_methods"]:
             if m["type"] == "hardware_key":
@@ -195,7 +191,7 @@ class TestArchiveCommand(unittest.TestCase):
         self.write_record(record, is_archived=True)
         
         code, output, error = self.capture_output(
-            archive_command, self.catalog_dir, "test-a1b2",
+            archive_command, self.store, "test-a1b2",
             reason="test", neutralized=True, no_input=True
         )
         self.assertEqual(code, 1)
@@ -204,7 +200,7 @@ class TestArchiveCommand(unittest.TestCase):
     def test_archive_not_found(self):
         """Test archive refuses non-existent record."""
         code, output, error = self.capture_output(
-            archive_command, self.catalog_dir, "nonexistent",
+            archive_command, self.store, "nonexistent",
             reason="test", neutralized=True, no_input=True
         )
         self.assertEqual(code, 1)
@@ -213,11 +209,10 @@ class TestArchiveCommand(unittest.TestCase):
     def test_archive_unreadable(self):
         """Test archive refuses unreadable record."""
         # Create a file with invalid YAML
-        active_file = self.catalog_dir / "test-a1b2.yaml"
-        active_file.write_text("invalid: yaml: [")
+        self.write_text("test-a1b2.yaml", "invalid: yaml: [")
         
         code, output, error = self.capture_output(
-            archive_command, self.catalog_dir, "test-a1b2",
+            archive_command, self.store, "test-a1b2",
             reason="test", neutralized=True, no_input=True
         )
         self.assertEqual(code, 1)
@@ -229,7 +224,7 @@ class TestArchiveCommand(unittest.TestCase):
         self.write_record(record)
         
         code, output, error = self.capture_output(
-            archive_command, self.catalog_dir, "test-a1b2",
+            archive_command, self.store, "test-a1b2",
             neutralized=True, no_input=True
         )
         self.assertEqual(code, 1)
@@ -241,28 +236,25 @@ class TestArchiveCommand(unittest.TestCase):
         self.write_record(record)
         
         # Simulate interruption: write archived file but don't delete active
-        archived_file = self.catalog_dir / "test-a1b2.archived.yaml"
-        archived_file.write_text("schema_version: 1\nid: test-a1b2\nstatus: archived\ncriticality: trivial\narchive: {date: '2024-03-01', reason: 'test'}\nauth_methods: []\n")
+        self.write_text("test-a1b2.archived.yaml",
+                        "schema_version: 1\nid: test-a1b2\nstatus: archived\n"
+                        "criticality: trivial\n"
+                        "archive: {date: '2024-03-01', reason: 'test'}\n"
+                        "auth_methods: []\n")
         
         # Now validate should show E05
-        messages, _ = validate_catalog(self.catalog_dir)
+        messages, _ = validate_catalog(self.store)
         e05 = [m for m in messages if m.code == "E05"]
         self.assertEqual(len(e05), 1)
 
 
-class TestDeleteCommand(unittest.TestCase):
-    def setUp(self):
-        self.temp_dir = tempfile.mkdtemp()
-        self.catalog_dir = Path(self.temp_dir) / "catalog"
-        self.catalog_dir.mkdir()
-    
-    def tearDown(self):
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
-    
+class TestDeleteCommand(StoreModeTestCase):
+    """The delete command (the tests run in both modes, 3.13 set 7)."""
+
     def write_record(self, record: dict, is_archived: bool = False):
         content = dump_yaml(assemble_record_for_write(record))
         filename = f"{record['id']}.archived.yaml" if is_archived else f"{record['id']}.yaml"
-        write_file_atomic(self.catalog_dir, filename, content)
+        self.write_text(filename, content)
     
     def capture_output(self, func, *args, **kwargs):
         old_stdout = sys.stdout
@@ -300,15 +292,14 @@ class TestDeleteCommand(unittest.TestCase):
         self.write_record(record)
         
         code, output, error = self.capture_output(
-            delete_command, self.catalog_dir, "test-a1b2",
+            delete_command, self.store, "test-a1b2",
             confirm_id="test-a1b2", no_input=True
         )
         self.assertEqual(code, 0)
         self.assertIn("Record deleted", output)
         
         # Check file deleted
-        active_file = self.catalog_dir / "test-a1b2.yaml"
-        self.assertFalse(active_file.exists())
+        self.assertFalse(self.exists("test-a1b2.yaml"))
     
     def test_delete_refused_on_reference_auth_methods(self):
         """Test delete refuses when referenced from auth_methods."""
@@ -322,7 +313,7 @@ class TestDeleteCommand(unittest.TestCase):
         self.write_record(ref)
         
         code, output, error = self.capture_output(
-            delete_command, self.catalog_dir, "target-a1b2",
+            delete_command, self.store, "target-a1b2",
             confirm_id="target-a1b2", no_input=True
         )
         self.assertEqual(code, 1)
@@ -339,7 +330,7 @@ class TestDeleteCommand(unittest.TestCase):
         self.write_record(ref)
         
         code, output, error = self.capture_output(
-            delete_command, self.catalog_dir, "target-a1b2",
+            delete_command, self.store, "target-a1b2",
             confirm_id="target-a1b2", no_input=True
         )
         self.assertEqual(code, 1)
@@ -358,7 +349,7 @@ class TestDeleteCommand(unittest.TestCase):
         self.write_record(ref, is_archived=True)
         
         code, output, error = self.capture_output(
-            delete_command, self.catalog_dir, "target-a1b2",
+            delete_command, self.store, "target-a1b2",
             confirm_id="target-a1b2", no_input=True
         )
         self.assertEqual(code, 1)
@@ -370,11 +361,10 @@ class TestDeleteCommand(unittest.TestCase):
         self.write_record(record)
         
         # Create unreadable file
-        bad_file = self.catalog_dir / "bad.yaml"
-        bad_file.write_text("invalid: yaml: [")
+        self.write_text("broken-b2c3.yaml", "invalid: yaml: [")
         
         code, output, error = self.capture_output(
-            delete_command, self.catalog_dir, "test-a1b2",
+            delete_command, self.store, "test-a1b2",
             confirm_id="test-a1b2", no_input=True
         )
         self.assertEqual(code, 1)
@@ -391,7 +381,7 @@ class TestDeleteCommand(unittest.TestCase):
         self.write_record(record2)
         
         code, output, error = self.capture_output(
-            delete_command, self.catalog_dir, "test-a1b2",
+            delete_command, self.store, "test-a1b2",
             confirm_id="test-a1b2", no_input=True
         )
         self.assertEqual(code, 0)
@@ -410,7 +400,7 @@ class TestDeleteCommand(unittest.TestCase):
         self.write_record(record2)
         
         code, output, error = self.capture_output(
-            delete_command, self.catalog_dir, "test-a1b2",
+            delete_command, self.store, "test-a1b2",
             confirm_id="test-a1b2", no_input=True
         )
         self.assertEqual(code, 0)
@@ -433,7 +423,7 @@ class TestDeleteCommand(unittest.TestCase):
         self.write_record(ref)
         
         code, output, error = self.capture_output(
-            delete_command, self.catalog_dir, "target-a1b2",
+            delete_command, self.store, "target-a1b2",
             confirm_id="target-a1b2", no_input=True
         )
         self.assertEqual(code, 1)
@@ -443,7 +433,7 @@ class TestDeleteCommand(unittest.TestCase):
         self.assertIn("sso", error)
         self.assertIn("account_recovery", error)
         # The file must remain
-        self.assertTrue((self.catalog_dir / "target-a1b2.yaml").exists())
+        self.assertTrue(self.exists("target-a1b2.yaml"))
     
     def test_delete_confirmation_required(self):
         """Test delete requires confirmation."""
@@ -451,7 +441,7 @@ class TestDeleteCommand(unittest.TestCase):
         self.write_record(record)
         
         code, output, error = self.capture_output(
-            delete_command, self.catalog_dir, "test-a1b2",
+            delete_command, self.store, "test-a1b2",
             no_input=True  # No --confirm
         )
         self.assertEqual(code, 1)
@@ -463,7 +453,7 @@ class TestDeleteCommand(unittest.TestCase):
         self.write_record(record)
         
         code, output, error = self.capture_output(
-            delete_command, self.catalog_dir, "test-a1b2",
+            delete_command, self.store, "test-a1b2",
             confirm_id="wrong-id", no_input=True
         )
         self.assertEqual(code, 1)
@@ -478,14 +468,22 @@ class TestDeleteCommand(unittest.TestCase):
         self.write_record(record, is_archived=True)
         
         code, output, error = self.capture_output(
-            delete_command, self.catalog_dir, "test-a1b2",
+            delete_command, self.store, "test-a1b2",
             confirm_id="test-a1b2", no_input=True
         )
         self.assertEqual(code, 0)
         self.assertIn("Record deleted", output)
         
-        archived_file = self.catalog_dir / "test-a1b2.archived.yaml"
-        self.assertFalse(archived_file.exists())
+        self.assertFalse(self.exists("test-a1b2.archived.yaml"))
+
+
+# The same tests in the encrypted mode (SPEC 3.13, test set 7)
+class TestArchiveCommandEncrypted(TestArchiveCommand):
+    MODE = "encrypted"
+
+
+class TestDeleteCommandEncrypted(TestDeleteCommand):
+    MODE = "encrypted"
 
 
 if __name__ == "__main__":

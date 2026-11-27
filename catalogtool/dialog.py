@@ -17,7 +17,7 @@ from .model import (
     validate_factor, validate_role, parse_date_input, generate_id,
     default_storage_for_criticality, is_valid_method_type
 )
-from .store import get_existing_ids
+from .store import get_existing_ids, as_store
 from .validate import validate_catalog
 
 
@@ -681,7 +681,7 @@ def run_recovery_method_loop(
 
 
 def build_record_from_dialog(
-    catalog_dir,
+    store,
     service: Optional[str] = None,
     title: Optional[str] = None,
     criticality: Optional[str] = None,
@@ -690,14 +690,17 @@ def build_record_from_dialog(
     recovery_specs: Optional[List[str]] = None,
     no_input: bool = False,
     test_inputs: Optional[List[str]] = None,
+    input_func: Optional[Callable[[str], str]] = None,
 ) -> Dict[str, Any]:
     """
     Build a record through interactive dialog or from parameters.
     Returns the record dict (not yet saved).
     Raises DialogError on validation errors or user cancellation.
     """
-    input_func = create_input_provider(no_input, test_inputs)
-    existing_ids = get_existing_ids(catalog_dir)
+    store = as_store(store)
+    if input_func is None:
+        input_func = create_input_provider(no_input, test_inputs)
+    existing_ids = get_existing_ids(store)
     
     # Parse predefined methods
     predefined_methods = []
@@ -1173,7 +1176,7 @@ def _prompt_text(
 
 
 def run_edit_dialog(
-    catalog_dir,
+    store,
     record: Dict[str, Any],
     existing_ids: set,
     no_input: bool = False,

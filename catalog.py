@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Account Catalog - Stage 1
+Account Catalog - Stage 2
 CLI utility for managing account records.
 """
 import sys
@@ -15,100 +15,12 @@ from catalogtool.commands import (
     find_command, children_command, validate_command,
     new_command, show_command, edit_command, archive_command, delete_command
 )
-from catalogtool.validate import validate_catalog, format_validation_report
-
-
-def create_parser() -> argparse.ArgumentParser:
-    """Create argument parser."""
-    parser = argparse.ArgumentParser(
-        prog="catalog",
-        description="Account Catalog - account record management",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    parser.add_argument(
-        "--catalog", "-c",
-        help="Path to the data catalog",
-        metavar="PATH"
-    )
-    parser.add_argument(
-        "--no-input", "-n",
-        action="store_true",
-        help="Disable interactive input"
-    )
-    
-    subparsers = parser.add_subparsers(dest="command", help="Commands")
-    
-    # validate
-    validate_parser = subparsers.add_parser("validate", help="Validate the catalog")
-    validate_parser.add_argument(
-        "--strict", action="store_true",
-        help="Treat warnings as errors"
-    )
-    
-    # find
-    find_parser = subparsers.add_parser("find", help="Find records by filters")
-    find_parser.add_argument("--status", choices=["active", "archived"])
-    find_parser.add_argument("--criticality", choices=["critical", "useful", "trivial"])
-    find_parser.add_argument("--method", help="Method type (password, totp, ...)")
-    find_parser.add_argument("--label", help="Label (label)")
-    find_parser.add_argument("--via", help="ID of the record in via")
-    find_parser.add_argument("--storage", choices=["vault1", "vault2", "vault3"])
-    find_parser.add_argument("--kind", help="Service type (kind)")
-    find_parser.add_argument("--service", help="Service name (service)")
-    find_parser.add_argument("--text", help="Substring in fields (id, title, service, kind, notes)")
-    
-    # children
-    children_parser = subparsers.add_parser("children", help="Show records that reference this one")
-    children_parser.add_argument("id", help="Record ID")
-    
-    # new
-    new_parser = subparsers.add_parser("new", help="Create a new record")
-    new_parser.add_argument("--service", help="Service name (required with --no-input)")
-    new_parser.add_argument("--title", help="Record title")
-    new_parser.add_argument("--criticality", choices=["critical", "useful", "trivial"])
-    new_parser.add_argument("--kind", help="Service type")
-    new_parser.add_argument("--method", action="append", help="Sign-in method (format: type:key=value,...)")
-    new_parser.add_argument("--recovery", action="append", help="Recovery method (format: type:key=value,...)")
-    
-    # show
-    show_parser = subparsers.add_parser("show", help="Show a record")
-    show_parser.add_argument("id", help="Record ID")
-    
-    # edit
-    edit_parser = subparsers.add_parser("edit", help="Edit a record")
-    edit_parser.add_argument("id", help="Record ID")
-    edit_parser.add_argument("--title", help="Record title")
-    edit_parser.add_argument("--service", help="Service name")
-    edit_parser.add_argument("--kind", help="Service type (an empty string clears the field)")
-    edit_parser.add_argument("--criticality", choices=["critical", "useful", "trivial"])
-    edit_parser.add_argument("--notes", help="Free-form text (an empty string clears the field)")
-    edit_parser.add_argument("--add-method", action="append", metavar="SPEC",
-                             help="Add a sign-in method (format: type:key=value,...)")
-    edit_parser.add_argument("--add-recovery", action="append", metavar="SPEC",
-                             help="Add a recovery method (format: type:key=value,...)")
-    edit_parser.add_argument("--replace-method", action="append", nargs=2,
-                             metavar=("N", "SPEC"),
-                             help="Replace the sign-in method with the zero-based index N")
-    edit_parser.add_argument("--replace-recovery", action="append", nargs=2,
-                             metavar=("N", "SPEC"),
-                             help="Replace the recovery method with the zero-based index N")
-    edit_parser.add_argument("--remove-method", action="append", metavar="N", type=int,
-                             help="Remove the sign-in method with the zero-based index N")
-    edit_parser.add_argument("--remove-recovery", action="append", metavar="N", type=int,
-                             help="Remove the recovery method with the zero-based index N")
-    
-    # archive
-    archive_parser = subparsers.add_parser("archive", help="Archive a record")
-    archive_parser.add_argument("id", help="Record ID")
-    archive_parser.add_argument("--reason", help="Reason for archiving")
-    archive_parser.add_argument("--neutralized", action="store_true", help="Secrets moved to vault3")
-    
-    # delete
-    delete_parser = subparsers.add_parser("delete", help="Delete a record")
-    delete_parser.add_argument("id", help="Record ID")
-    delete_parser.add_argument("--confirm", help="Confirmation ID (required with --no-input)")
-    
-    return parser
+from catalogtool.cli import create_parser
+from catalogtool.store import open_store, StoreError
+from catalogtool.protect.session import run_shell, PLAINTEXT_WARNING
+from catalogtool.protect.ops import (
+    encrypt_catalog, decrypt_catalog, change_passphrase,
+)
 
 
 def main() -> int:
@@ -120,27 +32,82 @@ def main() -> int:
         parser.print_help()
         return 2
     
-    # Resolve catalog path
-    try:
-        catalog_dir = get_catalog_path(args.catalog, Path(__file__).parent)
-    except ConfigError as e:
-        print(f"Configuration error: {e}", file=sys.stderr)
-        return 2
-    
     # Configure stdout for Windows encoding
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     
-    # Dispatch commands
+    # The commands that take their own paths do not use the catalog path
+    if args.command in ("encrypt-catalog", "decrypt-catalog"):
+        return _run_protect_command(args)
+    
+    # Resolve catalog path
+    try:
+        catalog_path = get_catalog_path(args.catalog, Path(__file__).parent)
+    except ConfigError as e:
+        print(f"Configuration error: {e}", file=sys.stderr)
+        return 2
+    
+    # The session and the passphrase change open the catalog themselves
+    if args.command == "shell":
+        return run_shell(catalog_path)
+    
+    if args.command == "change-passphrase":
+        if catalog_path.is_dir():
+            print("The passphrase can be changed only in the encrypted mode.",
+                  file=sys.stderr)
+            return 1
+        return change_passphrase(catalog_path, no_input=args.no_input)
+    
+    # The plain-folder mode prints one warning line at every run (SPEC 3.4)
+    if catalog_path.is_dir():
+        print(PLAINTEXT_WARNING)
+    
+    # Open the store (the mode is chosen by the type of the path, SPEC 3.4)
+    try:
+        store = open_store(catalog_path)
+    except StoreError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    
+    try:
+        return _dispatch(args, store)
+    finally:
+        store.close()
+
+
+def _run_protect_command(args) -> int:
+    """Run encrypt-catalog or decrypt-catalog (they take their own paths)."""
+    try:
+        if args.command == "encrypt-catalog":
+            return encrypt_catalog(
+                Path(args.src_dir),
+                Path(args.dst_file),
+                no_input=args.no_input,
+            )
+        return decrypt_catalog(
+            Path(args.src_file),
+            Path(args.dst_dir),
+            no_input=args.no_input,
+        )
+    except KeyboardInterrupt:
+        print("\nInterrupted by user", file=sys.stderr)
+        return 1
+    except Exception as e:
+        print(f"Internal error: {e}", file=sys.stderr)
+        return 1
+
+
+def _dispatch(args, store) -> int:
+    """Dispatch the commands of 2.7 and the new commands of 3.9/3.10."""
     try:
         if args.command == "validate":
-            return validate_command(catalog_dir, strict=args.strict)
+            return validate_command(store, strict=args.strict)
         
         elif args.command == "find":
             return find_command(
-                catalog_dir,
+                store,
                 status=args.status,
                 criticality=args.criticality,
                 method_type=args.method,
@@ -153,11 +120,11 @@ def main() -> int:
             )
         
         elif args.command == "children":
-            return children_command(catalog_dir, args.id)
+            return children_command(store, args.id)
         
         elif args.command == "new":
             return new_command(
-                catalog_dir,
+                store,
                 service=args.service,
                 title=args.title,
                 criticality=args.criticality,
@@ -168,11 +135,11 @@ def main() -> int:
             )
         
         elif args.command == "show":
-            return show_command(catalog_dir, args.id)
+            return show_command(store, args.id)
         
         elif args.command == "edit":
             return edit_command(
-                catalog_dir,
+                store,
                 args.id,
                 title=args.title,
                 service=args.service,
@@ -190,7 +157,7 @@ def main() -> int:
         
         elif args.command == "archive":
             return archive_command(
-                catalog_dir,
+                store,
                 args.id,
                 reason=args.reason,
                 neutralized=args.neutralized,
@@ -199,11 +166,14 @@ def main() -> int:
         
         elif args.command == "delete":
             return delete_command(
-                catalog_dir,
+                store,
                 args.id,
                 confirm_id=args.confirm,
                 no_input=args.no_input,
             )
+        
+        elif args.command == "shell":
+            return run_shell(store.path)
         
         else:
             print(f"Unknown command: {args.command}", file=sys.stderr)

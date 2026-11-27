@@ -9,7 +9,10 @@ from datetime import date
 
 from .validate import validate_catalog, validate_command, format_validation_report, validate_record
 from .graph import filter_records, find_children, find_shared_labels
-from .store import StoreError, write_file_atomic, delete_file, get_active_filename, get_archived_filename, file_exists
+from .store import (
+    StoreError, Store, as_store, get_active_filename, get_archived_filename,
+    list_record_files, file_exists,
+)
 from .model import (
     generate_id, default_storage_for_criticality, parse_date_input, validate_id_format,
     required_binding_for_type,
@@ -23,7 +26,7 @@ from .dialog import (
 
 
 def find_command(
-    catalog_dir: Path,
+    store,
     status: Optional[str] = None,
     criticality: Optional[str] = None,
     method_type: Optional[str] = None,
@@ -40,7 +43,8 @@ def find_command(
     With method-level filters: table ID | STATUS | CRITICALITY | TITLE | SECTION | TYPE
     (one line per matching method), with the matched value appended.
     """
-    records = {r["id"]: r for r in load_all_records(catalog_dir)}
+    store = as_store(store)
+    records = {r["id"]: r for r in load_all_records(store)}
     
     results = filter_records(
         records,
@@ -81,18 +85,18 @@ def find_command(
     return 0
 
 
-def children_command(catalog_dir: Path, target_id: str) -> int:
+def children_command(store, target_id: str) -> int:
     """
     List records that reference target_id via via.
     Output: ID, title, status, section, method_type
     """
-    records = {r["id"]: r for r in load_all_records(catalog_dir)}
+    store = as_store(store)
+    records = {r["id"]: r for r in load_all_records(store)}
     
     if target_id not in records:
         # Check if file exists (per SPEC: for E12, a record is considered existing if file exists)
-        from .store import list_record_files
         found = False
-        for filename, _ in list_record_files(catalog_dir):
+        for filename, _ in list_record_files(store):
             if filename.startswith(target_id + ".yaml") or filename.startswith(target_id + ".archived.yaml"):
                 found = True
                 break
@@ -114,38 +118,39 @@ def children_command(catalog_dir: Path, target_id: str) -> int:
     return 0
 
 
-def _locate_record_file(catalog_dir: Path, record_id: str) -> Tuple[Optional[str], str]:
+def _locate_record_file(store, record_id: str) -> Tuple[Optional[str], str]:
     """
     Find the file of a record and report why it cannot be used.
     Returns (filename, status): filename is None when the record is missing
     or unreadable; status is 'missing', 'unreadable' or 'active'/'archived'.
     """
+    store = as_store(store)
     active_file = get_active_filename(record_id)
     archived_file = get_archived_filename(record_id)
-    if file_exists(catalog_dir, active_file):
+    if file_exists(store, active_file):
         return active_file, "active"
-    if file_exists(catalog_dir, archived_file):
+    if file_exists(store, archived_file):
         return archived_file, "archived"
     # A file with the record's name exists but does not match the naming rules
-    from .store import list_record_files
-    for filename, _ in list_record_files(catalog_dir):
+    for filename, _ in list_record_files(store):
         if filename.startswith(record_id + "."):
             return filename, "unreadable"
     return None, "missing"
 
 
-def show_command(catalog_dir: Path, record_id: str) -> int:
+def show_command(store, record_id: str) -> int:
     """
     Show the whole record (SPEC 2.7).
     Read-only: nothing is written and no validate report is printed.
     """
-    filename, status = _locate_record_file(catalog_dir, record_id)
+    store = as_store(store)
+    filename, status = _locate_record_file(store, record_id)
     if filename is None:
         print(f"Record not found: {record_id}", file=sys.stderr)
         return 1
 
     try:
-        record = load_record(catalog_dir, filename)
+        record = load_record(store, filename)
     except Exception as e:
         print(f"Record is unreadable: {record_id} ({e})", file=sys.stderr)
         return 1
@@ -155,7 +160,7 @@ def show_command(catalog_dir: Path, record_id: str) -> int:
 
 
 def new_command(
-    catalog_dir: Path,
+    store,
     service: Optional[str] = None,
     title: Optional[str] = None,
     criticality: Optional[str] = None,
@@ -163,13 +168,15 @@ def new_command(
     method: Optional[List[str]] = None,
     recovery: Optional[List[str]] = None,
     no_input: bool = False,
+    input_func=None,
 ) -> int:
     """
     Create a new record via dialog or parameters.
     """
+    store = as_store(store)
     try:
         record = build_record_from_dialog(
-            catalog_dir,
+            store,
             service=service,
             title=title,
             criticality=criticality,
@@ -177,13 +184,14 @@ def new_command(
             method_specs=method,
             recovery_specs=recovery,
             no_input=no_input,
+            input_func=input_func,
         )
     except DialogError as e:
         print(f"Refused: {e}", file=sys.stderr)
         return 1
     
     # Validate the new record before saving
-    existing_records = {r["id"]: r for r in load_all_records(catalog_dir)}
+    existing_records = {r["id"]: r for r in load_all_records(store)}
     # Add the new record to existing for validation
     existing_records[record["id"]] = record
     messages = validate_record(record, existing_records, f"{record['id']}.yaml", False)
@@ -198,12 +206,17 @@ def new_command(
     
     # Write the record
     content = dump_yaml(assemble_record_for_write(record))
-    write_file_atomic(catalog_dir, f"{record['id']}.yaml", content)
+    try:
+        store.write(f"{record['id']}.yaml", content)
+        store.commit()
+    except StoreError as e:
+        print(f"Failed to write the record: {e}", file=sys.stderr)
+        return 1
     
     print(f"Record created: {record['id']}")
     
     # Print validation report
-    messages, records = validate_catalog(catalog_dir)
+    messages, records = validate_catalog(store)
     report = format_validation_report(messages, records)
     print(report)
     
@@ -213,29 +226,30 @@ def new_command(
 
 
 def archive_command(
-    catalog_dir: Path,
+    store,
     record_id: str,
     reason: Optional[str] = None,
     neutralized: bool = False,
     no_input: bool = False,
+    input_func=None,
 ) -> int:
     """
     Archive a record.
     Per SPEC 2.7: write new .archived.yaml, then delete .yaml.
     """
-    from .store import list_record_files
+    store = as_store(store)
     
     # Check if record exists and is active
     active_file = get_active_filename(record_id)
     archived_file = get_archived_filename(record_id)
     
-    if not file_exists(catalog_dir, active_file):
+    if not file_exists(store, active_file):
         # Check if already archived
-        if file_exists(catalog_dir, archived_file):
+        if file_exists(store, archived_file):
             print(f"Record is already archived: {record_id}", file=sys.stderr)
             return 1
         # Check if file exists but unreadable
-        for filename, status in list_record_files(catalog_dir):
+        for filename, status in list_record_files(store):
             if filename.startswith(record_id + "."):
                 print(f"Record is unreadable: {record_id}", file=sys.stderr)
                 return 1
@@ -244,7 +258,7 @@ def archive_command(
     
     # Load the record
     try:
-        record = load_record(catalog_dir, active_file)
+        record = load_record(store, active_file)
     except Exception as e:
         print(f"Record is unreadable: {record_id} ({e})", file=sys.stderr)
         return 1
@@ -254,7 +268,8 @@ def archive_command(
         if no_input:
             print("A reason for archiving is required with --no-input", file=sys.stderr)
             return 1
-        input_func = create_input_provider(no_input)
+        if input_func is None:
+            input_func = create_input_provider(no_input)
         reason = input_func("Reason for archiving: ").strip()
         if not reason:
             print("The reason must not be empty", file=sys.stderr)
@@ -265,7 +280,8 @@ def archive_command(
         if no_input:
             neutralized = False
         else:
-            input_func = create_input_provider(no_input)
+            if input_func is None:
+                input_func = create_input_provider(no_input)
             neutralized = confirm(input_func, 
                 "Has the password been replaced with a placeholder and the record's secrets moved to vault3?", 
                 default=False)
@@ -302,17 +318,22 @@ def archive_command(
             if isinstance(method, dict) and method.get("type") == "password":
                 method["rotated"] = today
     
-    # Write archived file first (atomic)
+    # Write archived file first (atomic in the plain-folder mode)
     archived_content = dump_yaml(assemble_record_for_write(record))
-    write_file_atomic(catalog_dir, archived_file, archived_content)
-    
-    # Delete active file
-    delete_file(catalog_dir, active_file)
+    try:
+        store.write(archived_file, archived_content)
+        # Delete active file
+        store.delete(active_file)
+        # A single commit reaches the disk (3.7): the archive is atomic
+        store.commit()
+    except StoreError as e:
+        print(f"Failed to write the record: {e}", file=sys.stderr)
+        return 1
     
     print(f"Record archived: {record_id}")
     
     # Print validation report
-    messages, records = validate_catalog(catalog_dir)
+    messages, records = validate_catalog(store)
     report = format_validation_report(messages, records)
     print(report)
     
@@ -329,50 +350,40 @@ def archive_command(
 
 
 def delete_command(
-    catalog_dir: Path,
+    store,
     record_id: str,
     confirm_id: Optional[str] = None,
     no_input: bool = False,
+    input_func=None,
 ) -> int:
     """
     Delete a record.
     Refuses if referenced, unreadable files exist, or confirmation fails.
     """
-    from .store import list_record_files
+    store = as_store(store)
     
     # Check if record exists
     active_file = get_active_filename(record_id)
     archived_file = get_archived_filename(record_id)
     
-    is_archived = file_exists(catalog_dir, archived_file)
-    is_active = file_exists(catalog_dir, active_file)
+    is_archived = file_exists(store, archived_file)
+    is_active = file_exists(store, active_file)
     
     if not is_active and not is_archived:
         print(f"Record not found: {record_id}", file=sys.stderr)
         return 1
     
     # Check for unreadable files in catalog (all non-ignored files)
-    import os
-    for entry in os.scandir(catalog_dir):
-        if not entry.is_file():
-            continue
-        filename = entry.name
-        # Skip ignored files (dotfiles, *.tmp)
-        if filename.startswith(".") or filename.endswith(".tmp"):
-            continue
+    for filename in store.candidate_names():
         # Try to load any YAML file
-        if filename.endswith(".yaml") or filename.endswith(".yml"):
-            try:
-                load_record(catalog_dir, filename)
-            except Exception:
-                print(f"The catalog contains unreadable files, deletion refused", file=sys.stderr)
-                return 1
+        try:
+            load_record(store, filename)
+        except Exception:
+            print(f"The catalog contains unreadable files, deletion refused", file=sys.stderr)
+            return 1
     
     # Check references from all records (including archived)
-    all_records = {r["id"]: r for r in load_all_records(catalog_dir)}
-    # Also load archived records that might not be in load_all_records if they have errors
-    # But load_all_records skips errored files, so we need to check references differently
-    # Per SPEC: refuse while referenced via via from other records of any status and section
+    all_records = {r["id"]: r for r in load_all_records(store)}
     
     references = []
     for other_id, other_record in all_records.items():
@@ -416,22 +427,28 @@ def delete_command(
             print("The confirmation ID does not match", file=sys.stderr)
             return 1
     else:
-        input_func = create_input_provider(no_input)
+        if input_func is None:
+            input_func = create_input_provider(no_input)
         typed_id = input_func(f"Enter the ID to confirm deletion ({record_id}): ").strip()
         if typed_id != record_id:
             print("The ID does not match, deletion cancelled", file=sys.stderr)
             return 1
     
     # Delete the file
-    if is_archived:
-        delete_file(catalog_dir, archived_file)
-    else:
-        delete_file(catalog_dir, active_file)
+    try:
+        if is_archived:
+            store.delete(archived_file)
+        else:
+            store.delete(active_file)
+        store.commit()
+    except StoreError as e:
+        print(f"Failed to delete the record: {e}", file=sys.stderr)
+        return 1
     
     print(f"Record deleted: {record_id}")
     
     # Print validation report
-    messages, records = validate_catalog(catalog_dir)
+    messages, records = validate_catalog(store)
     report = format_validation_report(messages, records)
     print(report)
     
@@ -660,7 +677,7 @@ def _print_change_summary(record: Dict[str, Any], changes: List[str]) -> None:
 
 
 def edit_command(
-    catalog_dir: Path,
+    store,
     record_id: str,
     title: Optional[str] = None,
     service: Optional[str] = None,
@@ -674,25 +691,27 @@ def edit_command(
     remove_method: Optional[List[int]] = None,
     remove_recovery: Optional[List[int]] = None,
     no_input: bool = False,
+    input_func=None,
 ) -> int:
     """
     Edit a record (SPEC 2.7).
     Exit codes: 0 success, 1 error or refusal, 2 invalid parameters.
     """
+    store = as_store(store)
     # 1. Refuse if the record is not found or unreadable
-    filename, status = _locate_record_file(catalog_dir, record_id)
+    filename, status = _locate_record_file(store, record_id)
     if filename is None:
         print(f"Record not found: {record_id}", file=sys.stderr)
         return 1
 
     try:
-        record = load_record(catalog_dir, filename)
+        record = load_record(store, filename)
     except Exception as e:
         print(f"Record is unreadable: {record_id} ({e})", file=sys.stderr)
         return 1
 
     from .store import get_existing_ids
-    existing_ids = get_existing_ids(catalog_dir)
+    existing_ids = get_existing_ids(store)
 
     # Parse the repeatable options
     try:
@@ -717,17 +736,17 @@ def edit_command(
     ])
 
     # 2. No change parameters: the dialog starts (under --no-input: exit code 2)
-    input_func = None
     if not has_change_params:
         if no_input:
             print("At least one change parameter is required with --no-input",
                   file=sys.stderr)
             return 2
         # One input provider for the whole flow (the dialog and the confirmation)
-        input_func = create_input_provider(no_input)
+        if input_func is None:
+            input_func = create_input_provider(no_input)
         try:
             new_record, changes = run_edit_dialog(
-                catalog_dir, record, existing_ids, no_input=no_input,
+                store, record, existing_ids, no_input=no_input,
                 input_func=input_func)
         except DialogError as e:
             print(f"Refused: {e}", file=sys.stderr)
@@ -753,7 +772,7 @@ def edit_command(
             return 2
 
     # 3. Error-level checks of the edited record (including E12)
-    all_records = {r["id"]: r for r in load_all_records(catalog_dir)}
+    all_records = {r["id"]: r for r in load_all_records(store)}
     all_records[new_record["id"]] = new_record
     messages = validate_record(new_record, all_records, filename, status == "archived")
     errors = [m for m in messages if m.is_error]
@@ -775,7 +794,8 @@ def edit_command(
     # 5. Write the record atomically under the same file name
     content = dump_yaml(assemble_record_for_write(new_record))
     try:
-        write_file_atomic(catalog_dir, filename, content)
+        store.write(filename, content)
+        store.commit()
     except StoreError as e:
         print(f"Failed to write the record: {e}", file=sys.stderr)
         return 1
@@ -783,7 +803,7 @@ def edit_command(
     print(f"Record updated: {record_id}")
 
     # The validate report is printed after success
-    report_messages, report_records = validate_catalog(catalog_dir)
+    report_messages, report_records = validate_catalog(store)
     report = format_validation_report(report_messages, report_records)
     print(report)
 

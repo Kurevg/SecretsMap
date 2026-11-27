@@ -139,12 +139,23 @@ class TestResolveCatalogPath(unittest.TestCase):
             resolve_catalog_path(script_dir=self.script_dir)
         self.assertIn("does not exist", str(cm.exception))
 
-    def test_not_a_directory(self):
-        file_path = Path(self.temp_dir) / "not_a_dir.txt"
+    def test_a_file_path_is_accepted(self):
+        """
+        Stage 2 (3.4): the catalog path may be a folder (plain-folder mode)
+        or a file (encrypted mode). A file is therefore not an error.
+        """
+        file_path = Path(self.temp_dir) / "catalog.age"
         file_path.write_text("test")
+        result = resolve_catalog_path(catalog_arg=str(file_path), script_dir=self.script_dir)
+        self.assertEqual(result, file_path.resolve())
+
+    def test_a_nonexistent_file_path_is_an_error(self):
+        """A path that does not exist is still an error."""
         with self.assertRaises(ConfigError) as cm:
-            resolve_catalog_path(catalog_arg=str(file_path), script_dir=self.script_dir)
-        self.assertIn("not a directory", str(cm.exception))
+            resolve_catalog_path(
+                catalog_arg=str(Path(self.temp_dir) / "missing.age"),
+                script_dir=self.script_dir)
+        self.assertIn("does not exist", str(cm.exception))
 
     def test_no_source_raises_error(self):
         with self.assertRaises(ConfigError) as cm:

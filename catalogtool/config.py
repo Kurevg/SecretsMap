@@ -47,19 +47,20 @@ def resolve_catalog_path(
     script_dir: Optional[Path] = None
 ) -> Path:
     """
-    Resolve catalog directory path with priority:
+    Resolve the catalog path with priority:
     1. --catalog argument
     2. CATALOG_DIR environment variable
     3. .env file next to catalog.py (script_dir)
-    Raises ConfigError if not found or directory doesn't exist.
+    The path may be a folder (plain-folder mode) or a file (encrypted mode),
+    see SPEC 3.4. Raises ConfigError if not found or the path does not exist.
     """
     # 1. --catalog argument
     if catalog_arg:
         path = Path(catalog_arg).expanduser().resolve()
         if not path.exists():
-            raise ConfigError(f"Catalog directory does not exist: {path}")
-        if not path.is_dir():
-            raise ConfigError(f"Catalog path is not a directory: {path}")
+            raise ConfigError(f"Catalog path does not exist: {path}")
+        if not (path.is_dir() or path.is_file()):
+            raise ConfigError(f"Catalog path is not a file or a directory: {path}")
         return path
 
     # 2. CATALOG_DIR environment variable
@@ -67,9 +68,10 @@ def resolve_catalog_path(
     if env_catalog:
         path = Path(env_catalog).expanduser().resolve()
         if not path.exists():
-            raise ConfigError(f"Catalog directory from CATALOG_DIR does not exist: {path}")
-        if not path.is_dir():
-            raise ConfigError(f"Catalog path from CATALOG_DIR is not a directory: {path}")
+            raise ConfigError(f"Catalog path from CATALOG_DIR does not exist: {path}")
+        if not (path.is_dir() or path.is_file()):
+            raise ConfigError(f"Catalog path from CATALOG_DIR is not a file or a "
+                              f"directory: {path}")
         return path
 
     # 3. .env file next to catalog.py
@@ -81,13 +83,14 @@ def resolve_catalog_path(
     if env_catalog:
         path = Path(env_catalog).expanduser().resolve()
         if not path.exists():
-            raise ConfigError(f"Catalog directory from .env does not exist: {path}")
-        if not path.is_dir():
-            raise ConfigError(f"Catalog path from .env is not a directory: {path}")
+            raise ConfigError(f"Catalog path from .env does not exist: {path}")
+        if not (path.is_dir() or path.is_file()):
+            raise ConfigError(f"Catalog path from .env is not a file or a "
+                              f"directory: {path}")
         return path
 
     raise ConfigError(
-        "Catalog directory not specified. Use --catalog, set CATALOG_DIR environment "
+        "Catalog path not specified. Use --catalog, set CATALOG_DIR environment "
         "variable, or create .env file with CATALOG_DIR=path"
     )
 

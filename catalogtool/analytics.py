@@ -15,12 +15,14 @@ The public helpers:
 """
 import argparse
 import datetime
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import (Any, Dict, Iterator, List, Optional, Sequence, Tuple)
 
 from . import filters
-from .filters import iter_matching_methods, record_matches, select_methods
-from .model import normalize_date
-from .records import load_record
+from .filters import (iter_matching_methods, method_matches, record_matches,
+                      select_methods)
+from .model import (effective_factor, effective_role, format_effective_value,
+                    normalize_date)
+from .records import load_yaml
 from .store import extract_id_from_filename, list_record_files
 
 
@@ -29,7 +31,8 @@ from .store import extract_id_from_filename, list_record_files
 # =============================================================================
 
 # The reports that are implemented in this step
-REPORT_NAMES = ("count", "created", "auth-methods")
+REPORT_NAMES = ("count", "created", "auth-methods", "recovery", "vaults",
+                "sms", "phones")
 
 # The values of --by of the report `count`
 COUNT_BY_VALUES = ("service", "kind", "status", "criticality",
@@ -40,6 +43,18 @@ CREATED_ORDERS = ("oldest-first", "newest-first")
 
 # The values of --order of the report `auth-methods`
 AUTH_METHOD_ORDERS = ("most-first", "fewest-first")
+
+# The default type of the report `vaults`
+DEFAULT_VAULT_METHOD = "password"
+
+# The type that cannot have a storage: it is refused by the report `vaults`
+NO_STORAGE_METHOD = "hardware_key"
+
+# The order of the vaults in the output of the report `vaults`
+VAULT_ORDER = ("vault1", "vault2", "vault3")
+
+# The order of the sections in the output (auth_methods first)
+SECTION_ORDER = ("auth_methods", "recovery")
 
 # The value of an empty cell of a table
 EMPTY_CELL = "-"
@@ -80,6 +95,10 @@ def load_records(store) -> Tuple[Dict[str, Dict[str, Any]], int]:
     rule as the validator).
     The records are keyed by the ID of the record itself (as `find` does);
     when two files give one ID, the active file wins.
+
+    The file is parsed as it is: the defaults of `factor` and `role` are
+    NOT applied, because the reports of 4.7 show the effective values
+    with their source (the `*` and the `?` of 4.5).
     """
     by_file_id: Dict[str, Tuple[str, Dict[str, Any]]] = {}
     unreadable = 0
@@ -91,7 +110,8 @@ def load_records(store) -> Tuple[Dict[str, Dict[str, Any]], int]:
             # neither a record nor an unreadable record.
             continue
         try:
-            record = load_record(store, filename)
+            content = store.read(filename)
+            record = load_yaml(content)
         except Exception:
             unreadable += 1
             continue
@@ -202,18 +222,101 @@ def select_report_records(records: Dict[str, Dict[str, Any]],
 
 
 # =============================================================================
+# The selection of the methods of the method-based reports (SPEC 4.6)
+# =============================================================================
+
+def iter_report_methods(records: Dict[str, Dict[str, Any]],
+                        required_type: Optional[str] = None,
+                        **filters_kwargs) -> Iterator[Tuple[str, Dict[str, Any],
+                                                            str, int,
+                                                            Dict[str, Any]]]:
+    """
+    Yield the methods of the method-based reports (`vaults`, `sms`,
+    `phones`): (the ID of the record, the record, the section, the index,
+    the method).
+    `required_type` is the type of the methods of the report itself (the
+    type of `sms`, the type of `vaults`).
+    The record-level filters select the records, the method-level filters
+    select the methods (a method matches only if it satisfies all of them
+    at once). Both sections are searched, `auth_methods` first.
+    The result is sorted by ID, then by section, then by the position.
+    """
+    method_type = filters_kwargs.pop("method_type", None)
+    label = filters_kwargs.pop("label", None)
+    via = filters_kwargs.pop("via", None)
+    storage = filters_kwargs.pop("storage", None)
+
+    for record_id in sorted(records):
+        record = records[record_id]
+        if not record_matches(record, record_id, **filters_kwargs):
+            continue
+        for section in SECTION_ORDER:
+            methods = record.get(section, [])
+            if not isinstance(methods, list):
+                continue
+            for index, method in enumerate(methods):
+                if not isinstance(method, dict):
+                    continue
+                if required_type is not None and method.get("type") != required_type:
+                    continue
+                if not method_matches(method, method_type=method_type,
+                                      label=label, via=via, storage=storage):
+                    continue
+                yield record_id, record, section, index, method
+
+
+# =============================================================================
 # The reports
 # =============================================================================
 
+def _refuse_common_options(name: str, by: Optional[str],
+                            created_before: Optional[str],
+                            created_after: Optional[str],
+                            order: Optional[str]) -> None:
+    """
+    Refuse the options of the other reports (the exit code is 2).
+    """
+    if by is not None:
+        raise InvalidReportParameters(
+            f"the report '{name}' has no --by option")
+    if created_before is not None or created_after is not None:
+        raise InvalidReportParameters(
+            f"the report '{name}' has no date options")
+    if order is not None:
+        raise InvalidReportParameters(
+            f"the report '{name}' has no --order option")
+
+
+def _refuse_recovery_options(name: str, has_recovery: bool,
+                              no_recovery: bool,
+                              recovery_type: Optional[str]) -> None:
+    """
+    Refuse the options of the report `recovery` for the other reports
+    (the exit code is 2).
+    """
+    if has_recovery or no_recovery or recovery_type is not None:
+        raise InvalidReportParameters(
+            f"the report '{name}' has no --has, --none or --type option")
+
+
 def _validate_options(name: str, by: Optional[str],
                       created_before: Optional[str], created_after: Optional[str],
-                      order: Optional[str]) -> Dict[str, Any]:
+                      order: Optional[str],
+                      has_recovery: bool = False,
+                      no_recovery: bool = False,
+                      recovery_type: Optional[str] = None,
+                      method_type: Optional[str] = None) -> Dict[str, Any]:
     """
     Check the options of a report. The options of the other reports are
     refused, an invalid value gives the exit code 2.
     Returns the checked values.
     """
     checked: Dict[str, Any] = {}
+
+    if name != "recovery":
+        # The options of the report `recovery` belong to that report only.
+        _refuse_recovery_options(name, has_recovery, no_recovery,
+                                 recovery_type)
 
     if name == "count":
         if created_before is not None or created_after is not None:
@@ -253,6 +356,36 @@ def _validate_options(name: str, by: Optional[str],
                 "the value of --order must be one of "
                 + "|".join(AUTH_METHOD_ORDERS))
         checked["order"] = order or AUTH_METHOD_ORDERS[0]
+
+    elif name == "recovery":
+        _refuse_common_options(name, by, created_before, created_after, order)
+        if has_recovery and no_recovery:
+            raise InvalidReportParameters(
+                "the options --has and --none cannot be used together")
+        if not has_recovery and not no_recovery:
+            raise InvalidReportParameters(
+                "the report 'recovery' needs --has or --none")
+        if recovery_type is not None and not has_recovery:
+            raise InvalidReportParameters(
+                "the option --type can be used only with --has")
+        checked["has"] = has_recovery
+        checked["none"] = no_recovery
+        checked["type"] = recovery_type
+
+    elif name == "vaults":
+        _refuse_common_options(name, by, created_before, created_after, order)
+        # The type of the methods of the report: the default is `password`.
+        checked["method"] = method_type or DEFAULT_VAULT_METHOD
+        if checked["method"] == NO_STORAGE_METHOD:
+            raise InvalidReportParameters(
+                f"the type '{NO_STORAGE_METHOD}' cannot have a storage, "
+                "so it cannot be shown by the report 'vaults'")
+
+    elif name in ("sms", "phones"):
+        _refuse_common_options(name, by, created_before, created_after, order)
+        if method_type is not None:
+            raise InvalidReportParameters(
+                f"the report '{name}' has no --method option")
 
     return checked
 
@@ -397,6 +530,206 @@ def _auth_methods_report(records: Dict[str, Dict[str, Any]], order: str,
     )
 
 
+def _recovery_methods(record: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The methods of the section `recovery` of a record (the valid ones)."""
+    methods = record.get("recovery", [])
+    if not isinstance(methods, list):
+        return []
+    return [method for method in methods if isinstance(method, dict)]
+
+
+def _recovery_report(records: Dict[str, Dict[str, Any]],
+                     want_has: bool,
+                     want_none: bool,
+                     recovery_type: Optional[str],
+                     **filters_kwargs) -> List[str]:
+    """
+    The report `recovery` (SPEC 4.7).
+    `--has`: the records with at least one recovery method;
+    `--none`: the records whose `recovery` key is absent or whose list is
+    empty. `--type` keeps the records that have a recovery method of that
+    type. The rows are sorted by ID.
+    """
+    rows = []
+    for record_id, record in select_report_records(records, **filters_kwargs):
+        methods = _recovery_methods(record)
+        if want_none:
+            # The key is absent or the list is empty.
+            if methods:
+                continue
+            types = "(none)"
+        else:
+            if not methods:
+                continue
+            if recovery_type is not None:
+                matching = [method for method in methods
+                            if method.get("type") == recovery_type]
+                if not matching:
+                    continue
+            types = ",".join([str(method.get("type") or "") for method in methods])
+        rows.append({
+            "id": record_id,
+            "criticality": record.get("criticality", ""),
+            "types": types,
+        })
+
+    if not rows:
+        return [NOTHING_FOUND]
+
+    # The rows are sorted by ID.
+    rows.sort(key=lambda row: row["id"])
+
+    return format_table(
+        ["ID", "CRITICALITY", "TYPES"],
+        [[row["id"], row["criticality"], row["types"]] for row in rows],
+    )
+
+
+def _vault_report(records: Dict[str, Dict[str, Any]], method_type: str,
+                  **filters_kwargs) -> List[str]:
+    """
+    The report `vaults` (SPEC 4.7).
+    One row per method that has a `storage`, in both sections, of the type
+    given by `--method`. The method-level filters select the methods (SPEC
+    4.6). The rows are sorted by vault, then by ID, then by section
+    (auth_methods first), then by the position in the section.
+    """
+    rows = []
+    for record_id, record, section, index, method in iter_report_methods(
+            records, required_type=method_type, **filters_kwargs):
+        storage = method.get("storage")
+        if not storage:
+            continue
+        rows.append({
+            "id": record_id,
+            "criticality": record.get("criticality", ""),
+            "vault": storage,
+            "type": method.get("type") or "",
+            "label": method.get("label") or "",
+            "rotated": method.get("rotated") or "",
+            "rotation_days": method.get("rotation_days") or "",
+            "section": section,
+            "index": index,
+        })
+
+    if not rows:
+        return [NOTHING_FOUND]
+
+    # The rows are sorted by vault (vault1, vault2, vault3), then by ID,
+    # then by section (auth_methods first), then by the position.
+    def sort_key(row):
+        vault = row["vault"]
+        if vault in VAULT_ORDER:
+            vault_rank = VAULT_ORDER.index(vault)
+        else:
+            vault_rank = len(VAULT_ORDER)
+        section_rank = SECTION_ORDER.index(row["section"])
+        return (vault_rank, row["id"], section_rank, row["index"])
+
+    rows.sort(key=sort_key)
+
+    return format_table(
+        ["ID", "CRITICALITY", "VAULT", "TYPE", "LABEL", "ROTATED",
+         "ROTATION_DAYS"],
+        [[row["id"], row["criticality"], row["vault"], row["type"],
+          row["label"], row["rotated"], row["rotation_days"]]
+         for row in rows],
+    )
+
+
+def _sms_report(records: Dict[str, Dict[str, Any]],
+                **filters_kwargs) -> List[str]:
+    """
+    The report `sms` (SPEC 4.7).
+    One row per `sms` method, in both sections. `FACTOR` and `ROLE` are
+    shown only for the methods of `auth_methods` (the effective values with
+    the marks of 4.5); for the methods of `recovery` they are `-`.
+    The rows are sorted by LABEL, then by ID, then by section (auth_methods
+    first), then by the position in the section.
+    """
+    rows = []
+    for record_id, record, section, index, method in iter_report_methods(
+            records, required_type="sms", **filters_kwargs):
+        if section == "auth_methods":
+            factor = format_effective_value(*effective_factor(method))
+            role = format_effective_value(*effective_role(method))
+        else:
+            # The recovery methods have no factor and no role.
+            factor = ""
+            role = ""
+        rows.append({
+            "label": method.get("label") or "",
+            "id": record_id,
+            "criticality": record.get("criticality", ""),
+            "section": section,
+            "factor": factor,
+            "role": role,
+            "index": index,
+        })
+
+    if not rows:
+        return [NOTHING_FOUND]
+
+    # The rows are sorted by LABEL, then by ID, then by section, then by
+    # the position.
+    def sort_key(row):
+        section_rank = SECTION_ORDER.index(row["section"])
+        return (row["label"], row["id"], section_rank, row["index"])
+
+    rows.sort(key=sort_key)
+
+    return format_table(
+        ["LABEL", "ID", "CRITICALITY", "SECTION", "FACTOR", "ROLE"],
+        [[row["label"], row["id"], row["criticality"], row["section"],
+          row["factor"], row["role"]] for row in rows],
+    )
+
+
+def _phones_report(records: Dict[str, Dict[str, Any]],
+                   **filters_kwargs) -> List[str]:
+    """
+    The report `phones` (SPEC 4.7).
+    The `sms` methods are grouped by their label. `RECORDS` is the number
+    of the distinct records (a record with `sms` in both sections counts
+    once), the three other columns split the records by their criticality.
+    The rows are sorted by RECORDS descending, the ties by the label.
+    """
+    # label -> {record id -> criticality}
+    groups: Dict[str, Dict[str, str]] = {}
+    for record_id, record, _section, _index, method in iter_report_methods(
+            records, required_type="sms", **filters_kwargs):
+        label = method.get("label") or ""
+        # The same record in the two sections counts once.
+        groups.setdefault(label, {})[record_id] = record.get("criticality", "")
+
+    if not groups:
+        return [NOTHING_FOUND]
+
+    rows = []
+    for label in sorted(groups):
+        record_ids = groups[label]
+        counts = {"critical": 0, "useful": 0, "trivial": 0}
+        for criticality in record_ids.values():
+            if criticality in counts:
+                counts[criticality] += 1
+        rows.append({
+            "label": label,
+            "records": len(record_ids),
+            "critical": counts["critical"],
+            "useful": counts["useful"],
+            "trivial": counts["trivial"],
+        })
+
+    # The rows are sorted by RECORDS descending, the ties by the label.
+    rows.sort(key=lambda row: (-row["records"], row["label"]))
+
+    return format_table(
+        ["LABEL", "RECORDS", "CRITICAL", "USEFUL", "TRIVIAL"],
+        [[row["label"], str(row["records"]), str(row["critical"]),
+          str(row["useful"]), str(row["trivial"])] for row in rows],
+    )
+
+
 def build_report(name: str, records: Dict[str, Dict[str, Any]],
                  checked: Dict[str, Any], **filters_kwargs) -> List[str]:
     """Build the lines of a report (the name is checked before)."""
@@ -406,6 +739,19 @@ def build_report(name: str, records: Dict[str, Dict[str, Any]],
         return _created_report(records, checked["order"],
                                checked["created_before"],
                                checked["created_after"], **filters_kwargs)
+    if name == "recovery":
+        return _recovery_report(records, checked["has"], checked["none"],
+                                checked["type"], **filters_kwargs)
+    if name == "vaults":
+        # The option `--method` of the report `vaults` is the type of the
+        # methods it shows: it is not a filter of its own.
+        filters_kwargs = dict(filters_kwargs)
+        filters_kwargs.pop("method_type", None)
+        return _vault_report(records, checked["method"], **filters_kwargs)
+    if name == "sms":
+        return _sms_report(records, **filters_kwargs)
+    if name == "phones":
+        return _phones_report(records, **filters_kwargs)
     return _auth_methods_report(records, checked["order"], **filters_kwargs)
 
 
@@ -443,8 +789,37 @@ def add_report_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentPa
         help="created: oldest-first or newest-first; "
              "auth-methods: most-first or fewest-first",
     )
+    parser.add_argument(
+        "--has",
+        action="store_true",
+        help="recovery: only the records that have a recovery method",
+    )
+    parser.add_argument(
+        "--none",
+        action="store_true",
+        help="recovery: only the records without a recovery method",
+    )
+    parser.add_argument(
+        "--type", metavar="TYPE",
+        help="recovery: only the records that have a recovery method "
+             "of this type (with --has)",
+    )
     filters.add_filter_arguments(parser)
+    _set_label_help(parser)
     return parser
+
+
+def _set_label_help(parser: argparse.ArgumentParser) -> None:
+    """
+    The help text of the option `--label` of the command `report` (SPEC 4.7):
+    the label identifies a phone, the catalog stores no phone numbers.
+    The help text of the command `find` is not changed.
+    """
+    for action in parser._actions:
+        if action.dest == "label":
+            action.help = ("Label: the identifier of the phone "
+                           "(the catalog stores no phone numbers)")
+            return
 
 
 def create_report_parser() -> argparse.ArgumentParser:
@@ -461,6 +836,9 @@ def report_options(args) -> Dict[str, Any]:
         "created_before": getattr(args, "created_before", None),
         "created_after": getattr(args, "created_after", None),
         "order": getattr(args, "order", None),
+        "has_recovery": getattr(args, "has", False),
+        "no_recovery": getattr(args, "none", False),
+        "recovery_type": getattr(args, "type", None),
         "status": getattr(args, "status", None),
         "criticality": getattr(args, "criticality", None),
         "kind": getattr(args, "kind", None),
@@ -482,6 +860,9 @@ def report_command(store, name: str,
                    created_before: Optional[str] = None,
                    created_after: Optional[str] = None,
                    order: Optional[str] = None,
+                   has_recovery: bool = False,
+                   no_recovery: bool = False,
+                   recovery_type: Optional[str] = None,
                    status: Optional[str] = None,
                    criticality: Optional[str] = None,
                    kind: Optional[str] = None,
@@ -508,7 +889,11 @@ def report_command(store, name: str,
 
     try:
         checked = _validate_options(name, by, created_before,
-                                    created_after, order)
+                                    created_after, order,
+                                    has_recovery=has_recovery,
+                                    no_recovery=no_recovery,
+                                    recovery_type=recovery_type,
+                                    method_type=method_type)
     except InvalidReportParameters as exception:
         error_writer(f"Invalid parameters: {exception}")
         return 2
@@ -567,12 +952,15 @@ __all__ = [
     "COUNT_BY_VALUES",
     "CREATED_ORDERS",
     "AUTH_METHOD_ORDERS",
+    "DEFAULT_VAULT_METHOD",
+    "NO_STORAGE_METHOD",
     "NOTHING_FOUND",
     "InvalidReportParameters",
     "today",
     "load_records",
     "format_table",
     "select_report_records",
+    "iter_report_methods",
     "build_report",
     "add_report_arguments",
     "create_report_parser",

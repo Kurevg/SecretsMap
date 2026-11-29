@@ -8,6 +8,8 @@ command-line syntax of 2.7 (3.10).
 """
 import argparse
 
+from .analytics import add_report_arguments
+
 
 def create_parser() -> argparse.ArgumentParser:
     """Create the argument parser of the tool."""
@@ -126,6 +128,12 @@ def create_parser() -> argparse.ArgumentParser:
     shell_parser = subparsers.add_parser(
         "shell",
         help="Open a session with the catalog (7-minute inactivity timeout)")
+    
+    # report (SPEC 4.7)
+    report_parser = subparsers.add_parser(
+        "report",
+        help="Show a report about the catalog (read-only)")
+    add_report_arguments(report_parser)
     
     return parser
 

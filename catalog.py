@@ -16,6 +16,7 @@ from catalogtool.commands import (
     new_command, show_command, edit_command, archive_command, delete_command
 )
 from catalogtool.cli import create_parser
+from catalogtool.analytics import report_command
 from catalogtool.store import open_store, StoreError
 from catalogtool.protect.session import run_shell, PLAINTEXT_WARNING
 from catalogtool.protect.ops import (
@@ -174,6 +175,25 @@ def _dispatch(args, store) -> int:
         
         elif args.command == "shell":
             return run_shell(store.path)
+        
+        elif args.command == "report":
+            return report_command(
+                store,
+                args.name,
+                by=args.by,
+                created_before=args.created_before,
+                created_after=args.created_after,
+                order=args.order,
+                status=args.status,
+                criticality=args.criticality,
+                kind=args.kind,
+                service=args.service,
+                text=args.text,
+                method_type=args.method,
+                label=args.label,
+                via=args.via,
+                storage=args.storage,
+            )
         
         else:
             print(f"Unknown command: {args.command}", file=sys.stderr)

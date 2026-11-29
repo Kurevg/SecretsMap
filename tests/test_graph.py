@@ -6,7 +6,7 @@ import tempfile
 import shutil
 from pathlib import Path
 
-from catalogtool.graph import build_via_index, find_children, find_shared_labels, filter_records
+from catalogtool.graph import build_via_index, build_edges, find_children, find_shared_labels, filter_records
 from catalogtool.model import generate_id
 from catalogtool.store import write_file_atomic
 from catalogtool.records import assemble_record_for_write, dump_yaml
@@ -100,6 +100,111 @@ class TestFindChildren(unittest.TestCase):
         children = find_children(records, "target-a1b2")
         self.assertEqual(children[0]["id"], "a-a1b2")
         self.assertEqual(children[1]["id"], "z-a1b2")
+
+
+class TestBuildEdges(unittest.TestCase):
+    """The edge list of the via graph (SPEC 4.5)."""
+
+    def test_edges_from_auth_methods(self):
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2", auth_methods=[
+                {"type": "password", "storage": "vault3"},
+                {"type": "sso", "via": "b-c3d4"},
+            ]),
+            "b-c3d4": create_valid_record("b-c3d4"),
+        }
+        edges = build_edges(records)
+        self.assertEqual(edges, [("a-a1b2", "auth_methods", 1, "sso", "b-c3d4")])
+
+    def test_edges_from_recovery(self):
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2", recovery=[
+                {"type": "account_recovery", "via": "b-c3d4"},
+            ]),
+            "b-c3d4": create_valid_record("b-c3d4"),
+        }
+        edges = build_edges(records)
+        self.assertEqual(edges, [("a-a1b2", "recovery", 0, "account_recovery", "b-c3d4")])
+
+    def test_edges_from_both_sections(self):
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2",
+                auth_methods=[{"type": "sso", "via": "b-c3d4"}],
+                recovery=[{"type": "account_recovery", "via": "c-e5f6"}]),
+            "b-c3d4": create_valid_record("b-c3d4"),
+            "c-e5f6": create_valid_record("c-e5f6"),
+        }
+        edges = build_edges(records)
+        self.assertEqual(edges, [
+            ("a-a1b2", "auth_methods", 0, "sso", "b-c3d4"),
+            ("a-a1b2", "recovery", 0, "account_recovery", "c-e5f6"),
+        ])
+
+    def test_indexes_are_zero_based_within_the_section(self):
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2", auth_methods=[
+                {"type": "password", "storage": "vault1"},
+                {"type": "sso", "via": "b-c3d4"},
+                {"type": "totp", "storage": "vault2"},
+                {"type": "sms", "via": "c-e5f6", "label": "phone-a"},
+            ]),
+        }
+        edges = build_edges(records)
+        self.assertEqual([(e[0], e[1], e[2]) for e in edges],
+                         [("a-a1b2", "auth_methods", 1), ("a-a1b2", "auth_methods", 3)])
+
+    def test_several_via_in_one_record(self):
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2", auth_methods=[
+                {"type": "sso", "via": "b-c3d4"},
+                {"type": "code_delivery", "via": "c-e5f6"},
+            ]),
+        }
+        edges = build_edges(records)
+        self.assertEqual(len(edges), 2)
+        self.assertEqual({(e[0], e[4]) for e in edges},
+                         {("a-a1b2", "b-c3d4"), ("a-a1b2", "c-e5f6")})
+
+    def test_missing_parent_still_gives_an_edge(self):
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2", auth_methods=[
+                {"type": "sso", "via": "zz-not-here"},
+            ]),
+        }
+        edges = build_edges(records)
+        self.assertEqual(len(edges), 1)
+        self.assertEqual(edges[0][4], "zz-not-here")
+
+    def test_no_via_no_edge(self):
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2", auth_methods=[
+                {"type": "password", "storage": "vault1"},
+            ], recovery=[{"type": "recovery_codes", "storage": "vault3"}]),
+        }
+        self.assertEqual(build_edges(records), [])
+
+    def test_edges_are_deterministic(self):
+        records = {
+            "z-a1b2": create_valid_record("z-a1b2", auth_methods=[{"type": "sso", "via": "b-c3d4"}]),
+            "a-a1b2": create_valid_record("a-a1b2", auth_methods=[{"type": "sso", "via": "b-c3d4"}]),
+        }
+        first = build_edges(records)
+        second = build_edges(dict(reversed(list(records.items()))))
+        self.assertEqual(first, second)
+        self.assertEqual([e[0] for e in first], ["a-a1b2", "z-a1b2"])
+
+    def test_children_behavior_is_unchanged(self):
+        records = {
+            "a-a1b2": create_valid_record("a-a1b2", title="Record A",
+                auth_methods=[{"type": "sso", "via": "b-c3d4"}]),
+            "b-c3d4": create_valid_record("b-c3d4", title="Record B"),
+        }
+        children = find_children(records, "b-c3d4")
+        self.assertEqual(len(children), 1)
+        self.assertEqual(children[0]["id"], "a-a1b2")
+        self.assertEqual(children[0]["title"], "Record A")
+        self.assertEqual(children[0]["section"], "auth_methods")
+        self.assertEqual(children[0]["method_type"], "sso")
 
 
 class TestFindSharedLabels(unittest.TestCase):

@@ -4,7 +4,7 @@ Constants, type and role tables, ID generation, date normalization.
 import re
 import secrets
 from datetime import date, datetime
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 
 # =============================================================================
 # Constants
@@ -392,3 +392,96 @@ def get_numbered_choice_no_default(input_func, prompt: str, choices: List[str]) 
                 return choices[idx]
         
         print(f"Error: enter a number from 1 to {len(choices)}")
+
+
+# =============================================================================
+# Rank tables, effective values and display marks (SPEC 4.5)
+# =============================================================================
+
+# Criticality and vault ranks: a bigger rank means a stricter level.
+# A vault is required for a criticality when both ranks are equal
+# (critical -> vault1, useful -> vault2, trivial -> vault3).
+CRITICALITY_RANK = {"trivial": 1, "useful": 2, "critical": 3}
+
+VAULT_RANK = {"vault3": 1, "vault2": 2, "vault1": 3}
+
+
+def required_vault_for_criticality(criticality: str) -> Optional[str]:
+    """
+    The vault a criticality requires: the vault with the same rank.
+    Returns None for an unknown criticality.
+    """
+    criticality_rank = CRITICALITY_RANK.get(criticality)
+    if criticality_rank is None:
+        return None
+    for vault, rank in VAULT_RANK.items():
+        if rank == criticality_rank:
+            return vault
+    return None
+
+
+def vault_below_required(criticality: str, vault: str) -> bool:
+    """
+    True when the vault is below the level the criticality requires
+    (a lower rank than the criticality).
+    """
+    criticality_rank = CRITICALITY_RANK.get(criticality)
+    vault_rank = VAULT_RANK.get(vault)
+    if criticality_rank is None or vault_rank is None:
+        return False
+    return vault_rank < criticality_rank
+
+
+def vault_above_required(criticality: str, vault: str) -> bool:
+    """
+    True when the vault is above the level the criticality requires
+    (a higher rank than the criticality).
+    """
+    criticality_rank = CRITICALITY_RANK.get(criticality)
+    vault_rank = VAULT_RANK.get(vault)
+    if criticality_rank is None or vault_rank is None:
+        return False
+    return vault_rank > criticality_rank
+
+
+def effective_factor(method: Dict[str, Any]) -> Tuple[Optional[str], str]:
+    """
+    The effective factor of a method of auth_methods and the source of the
+    value (SPEC 4.5). Returns (value, source):
+      - (value, "file") when the factor is given in the file;
+      - (default, "default") when it is absent and the type table of 2.5
+        defines a default factor;
+      - (None, "unknown") for `other` without a factor.
+    """
+    value = method.get("factor")
+    if value:
+        return value, "file"
+    default = default_factor_for_auth_type(method.get("type", ""))
+    if default is None:
+        return None, "unknown"
+    return default, "default"
+
+
+def effective_role(method: Dict[str, Any]) -> Tuple[str, str]:
+    """
+    The effective role of a method and the source of the value (SPEC 4.5).
+    Returns (value, source):
+      - (value, "file") when the role is given in the file;
+      - ("main", "default") when it is absent (2.5).
+    """
+    value = method.get("role")
+    if value:
+        return value, "file"
+    return "main", "default"
+
+
+def format_effective_value(value: Optional[str], source: str) -> str:
+    """
+    Format a value for output (SPEC 4.5): a value taken from a default is
+    printed with a trailing `*` (second*), an unknown value as `?`.
+    """
+    if source == "unknown" or value is None:
+        return "?"
+    if source == "default":
+        return f"{value}*"
+    return str(value)

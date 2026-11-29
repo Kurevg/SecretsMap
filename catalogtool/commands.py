@@ -8,7 +8,10 @@ from pathlib import Path
 from datetime import date
 
 from .validate import validate_catalog, validate_command, format_validation_report, validate_record
-from .graph import filter_records, find_children, find_shared_labels
+from .graph import find_children, find_shared_labels
+from .filters import (
+    select_records, select_methods, match_value,
+)
 from .store import (
     StoreError, Store, as_store, get_active_filename, get_archived_filename,
     list_record_files, file_exists,
@@ -42,42 +45,58 @@ def find_command(
     Without method-level filters: table ID | STATUS | CRITICALITY | TITLE (one line per record).
     With method-level filters: table ID | STATUS | CRITICALITY | TITLE | SECTION | TYPE
     (one line per matching method), with the matched value appended.
+    The filters live in the shared layer filters.py (SPEC 4.6).
     """
     store = as_store(store)
     records = {r["id"]: r for r in load_all_records(store)}
     
-    results = filter_records(
-        records,
-        status=status,
-        criticality=criticality,
-        method_type=method_type,
-        label=label,
-        via=via,
-        storage=storage,
-        kind=kind,
-        service=service,
-        text=text,
-    )
-    
-    if not results:
-        print("Nothing found")
-        return 0
-    
     has_method_filters = bool(method_type or label or via or storage)
     
     if not has_method_filters:
+        results = select_records(
+            records,
+            status=status,
+            criticality=criticality,
+            kind=kind,
+            service=service,
+            text=text,
+        )
+        
+        if not results:
+            print("Nothing found")
+            return 0
+        
         # Print table header
         print("ID | STATUS | CRITICALITY | TITLE")
         for r in results:
             print(f"{r['id']} | {r['status']} | {r['criticality']} | {r['title']}")
         return 0
     
+    methods = list(select_methods(
+        records,
+        method_type=method_type,
+        label=label,
+        via=via,
+        storage=storage,
+        status=status,
+        criticality=criticality,
+        kind=kind,
+        service=service,
+        text=text,
+    ))
+    
+    if not methods:
+        print("Nothing found")
+        return 0
+    
     # Print table header with SECTION and TYPE
     print("ID | STATUS | CRITICALITY | TITLE | SECTION | TYPE")
-    for r in results:
-        match = r.get("match_value", "")
-        line = (f"{r['id']} | {r['status']} | {r['criticality']} | {r['title']} | "
-                f"{r.get('section', '')} | {r.get('method_type', '')}")
+    for record, section, _index, method in methods:
+        match = match_value(method, method_type=method_type, label=label,
+                            via=via, storage=storage)
+        line = (f"{record.get('id', '')} | {record.get('status', '')} | "
+                f"{record.get('criticality', '')} | {record.get('title', '')} | "
+                f"{section} | {method.get('type', '')}")
         if match:
             line += f" | {match}"
         print(line)

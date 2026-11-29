@@ -12,6 +12,7 @@ from catalogtool.protect.passphrase import (
     MINIMUM_LENGTH,
     PassphraseError,
     check_passphrase_strength,
+    confirm_passphrase,
     count_words,
     default_prompt,
     get_existing_passphrase,
@@ -207,6 +208,80 @@ class TestNoTerminal(unittest.TestCase):
         with redirect_stdout(output):
             get_existing_passphrase(prompt)
         self.assertEqual(output.getvalue(), "")
+
+
+class TestConfirmPassphrase(unittest.TestCase):
+    """The repeated passphrase of a session (SPEC 4.12)."""
+
+    def test_the_right_passphrase_is_accepted(self):
+        prompt = ScriptedPrompt([LONG_PASSPHRASE])
+        self.assertTrue(confirm_passphrase(LONG_PASSPHRASE, "Passphrase: ", prompt))
+        self.assertEqual(len(prompt.prompts), 1)
+
+    def test_a_wrong_passphrase_is_refused(self):
+        prompt = ScriptedPrompt(["a wrong passphrase here"])
+        self.assertFalse(confirm_passphrase(LONG_PASSPHRASE, "Passphrase: ", prompt))
+
+    def test_the_passphrase_is_asked_without_a_confirmation_word(self):
+        prompt = ScriptedPrompt([LONG_PASSPHRASE])
+        confirm_passphrase(LONG_PASSPHRASE, "Passphrase: ", prompt)
+        # Only one question: the confirmation word is not asked
+        self.assertEqual(len(prompt.prompts), 1)
+
+    def test_without_a_terminal_the_passphrase_is_refused(self):
+        original = sys.stdin
+        sys.stdin = io.StringIO("")  # not a terminal
+        try:
+            self.assertFalse(confirm_passphrase(LONG_PASSPHRASE))
+        finally:
+            sys.stdin = original
+
+    def test_without_a_passphrase_in_memory_it_is_refused(self):
+        prompt = ScriptedPrompt([LONG_PASSPHRASE])
+        self.assertFalse(confirm_passphrase(None, "Passphrase: ", prompt))
+        self.assertEqual(prompt.prompts, [])
+
+    def test_the_passphrase_is_never_printed(self):
+        """The passphrase never appears in the output or in a message."""
+        prompt = ScriptedPrompt([LONG_PASSPHRASE])
+        output = io.StringIO()
+        error = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(error):
+            result = confirm_passphrase(LONG_PASSPHRASE, "Passphrase: ", prompt)
+        self.assertTrue(result)
+        self.assertNotIn(LONG_PASSPHRASE, output.getvalue())
+        self.assertNotIn(LONG_PASSPHRASE, error.getvalue())
+
+    def test_the_wrong_passphrase_is_never_printed(self):
+        wrong = "a wrong passphrase here"
+        prompt = ScriptedPrompt([wrong])
+        output = io.StringIO()
+        error = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(error):
+            result = confirm_passphrase(LONG_PASSPHRASE, "Passphrase: ", prompt)
+        self.assertFalse(result)
+        self.assertNotIn(wrong, output.getvalue())
+        self.assertNotIn(wrong, error.getvalue())
+        self.assertNotIn(LONG_PASSPHRASE, error.getvalue())
+
+    def test_the_comparison_is_in_constant_time(self):
+        """The comparison uses hmac.compare_digest."""
+        import hmac
+        calls = []
+        real = hmac.compare_digest
+
+        def spy(first, second):
+            calls.append((first, second))
+            return real(first, second)
+
+        original = passphrase_module.hmac.compare_digest
+        passphrase_module.hmac.compare_digest = spy
+        try:
+            prompt = ScriptedPrompt([LONG_PASSPHRASE])
+            self.assertTrue(confirm_passphrase(LONG_PASSPHRASE, "Passphrase: ", prompt))
+        finally:
+            passphrase_module.hmac.compare_digest = original
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

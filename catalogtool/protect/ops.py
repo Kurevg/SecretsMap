@@ -22,6 +22,7 @@ from .passphrase import (
 )
 from ..store import FolderStore, StoreError, is_record_file, write_file_atomic
 from ..validate import format_validation_report, validate_catalog
+from .. import settings
 
 
 # The words of confirmation (lower case, 3.15)
@@ -325,6 +326,63 @@ def decrypt_catalog(
     return 0
 
 
+def decrypt_catalog_in_session(
+    store,
+    dst_dir: Path,
+    confirm=None,
+) -> int:
+    """
+    The shell form of decrypt-catalog (SPEC 4.12): decrypt-catalog DST_DIR.
+
+    The source is the open catalog (it is not decrypted again). The
+    repeated passphrase is confirmed by the confirm callable (no
+    confirmation word), the plaintext warning is printed, the folder
+    DST_DIR/<DECRYPT_DIR_NAME> is created and the record files are written
+    into it by the rules of 2.8.
+
+    The confirm callable returns False when the passphrase does not match
+    (or when there is no terminal): the command is refused then, the
+    session goes on.
+    """
+    dst_dir = Path(dst_dir)
+
+    # The destination must exist (its content is not checked).
+    if not dst_dir.exists():
+        return _fail(f"Destination directory does not exist: {dst_dir}")
+    if not dst_dir.is_dir():
+        return _fail(f"Destination path is not a directory: {dst_dir}")
+
+    # The subfolder must not exist yet.
+    target = dst_dir / settings.DECRYPT_DIR_NAME
+    if target.exists():
+        return _fail(f"The folder already exists: {target}")
+
+    # The repeated passphrase (no confirmation word).
+    if confirm is not None and not confirm():
+        return _fail("The passphrase does not match: nothing was written.")
+
+    print(WARNING_PLAINTEXT)
+
+    # The record files are written by the rules of 2.8.
+    try:
+        target.mkdir(parents=False, exist_ok=False)
+    except OSError as error:
+        return _fail(f"Failed to create the folder {target}: {error}")
+
+    for name in sorted(store.names()):
+        try:
+            content = store.read(name)
+        except StoreError as error:
+            return _fail(str(error))
+        try:
+            write_file_atomic(target, name, content)
+        except StoreError as error:
+            return _fail(str(error))
+
+    print(f"Catalog decrypted to: {target}")
+    return 0
+
+
 def change_passphrase(
     catalog_path: Path,
     cipher=None,
@@ -396,5 +454,6 @@ __all__ = [
     "confirm_word",
     "encrypt_catalog",
     "decrypt_catalog",
+    "decrypt_catalog_in_session",
     "change_passphrase",
 ]

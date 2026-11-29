@@ -8,6 +8,7 @@ input. The prompt function is injectable so that the tests do not need a
 terminal.
 """
 import getpass
+import hmac
 import sys
 from typing import Callable, List, Optional
 
@@ -23,6 +24,10 @@ MINIMUM_LENGTH = PASSPHRASE_MIN_LENGTH
 PROMPT_EXISTING = "Passphrase: "
 PROMPT_NEW = "New passphrase: "
 PROMPT_REPEAT = "Repeat the passphrase: "
+
+# The prompt of the repeated passphrase of a session (SPEC 4.12): the
+# passphrase is asked again, without a confirmation word
+PROMPT_REENTRY = "Repeat the passphrase: "
 
 # The three warnings of 3.5 (they never refuse the passphrase)
 
@@ -159,11 +164,47 @@ def get_existing_passphrase(
     return get_passphrase(PROMPT_EXISTING, input_func=input_func, confirm=False)
 
 
+def confirm_passphrase(
+    passphrase: Optional[str],
+    prompt: str = PROMPT_REENTRY,
+    input_func: Optional[Callable[[str], str]] = None,
+) -> bool:
+    """
+    Ask for the passphrase again and compare it in constant time with the
+    one held in memory (SPEC 4.12, the re-entry of the passphrase).
+
+    The passphrase is asked through getpass (no echo) by default; the
+    source is injectable for the tests. The comparison uses
+    hmac.compare_digest, so the time it takes does not depend on the
+    contents.
+
+    The result is True when the two passphrases are equal. The passphrase
+    is never printed and never returned. Without a terminal (and without a
+    passphrase in memory) the result is False: the caller refuses the
+    command.
+    """
+    if not passphrase:
+        # There is nothing to compare with: the passphrase is refused.
+        return False
+    prompt_func = input_func if input_func is not None else default_prompt
+    try:
+        repeated = _ask(prompt_func, prompt)
+    except PassphraseError:
+        # No terminal, an interrupt or an empty answer: refused.
+        return False
+    try:
+        return hmac.compare_digest(repeated.encode("utf-8"),
+                                   passphrase.encode("utf-8"))
+    except (AttributeError, TypeError, UnicodeError):
+        return False
+
+
 __all__ = [
     "MINIMUM_LENGTH",
     "PROMPT_EXISTING",
     "PROMPT_NEW",
     "PROMPT_REPEAT",
+    "PROMPT_REENTRY",
     "WARNING_FEW_WORDS",
     "WARNING_NON_ASCII",
     "WARNING_WHITESPACE",
@@ -174,4 +215,5 @@ __all__ = [
     "get_passphrase",
     "get_new_passphrase",
     "get_existing_passphrase",
+    "confirm_passphrase",
 ]

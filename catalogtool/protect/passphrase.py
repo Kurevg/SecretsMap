@@ -11,9 +11,13 @@ import getpass
 import sys
 from typing import Callable, List, Optional
 
+from .. import settings
+from ..settings import PASSPHRASE_MIN_LENGTH
+
 
 # The hard minimum of 3.5: a shorter passphrase is rejected and asked again
-MINIMUM_LENGTH = 20
+# (the value lives in settings.py, 4.4)
+MINIMUM_LENGTH = PASSPHRASE_MIN_LENGTH
 
 # The prompt of the passphrase (English)
 PROMPT_EXISTING = "Passphrase: "
@@ -21,8 +25,19 @@ PROMPT_NEW = "New passphrase: "
 PROMPT_REPEAT = "Repeat the passphrase: "
 
 # The three warnings of 3.5 (they never refuse the passphrase)
-WARNING_FEW_WORDS = ("the passphrase has fewer than 6 words "
-                      "(6 or more are recommended)")
+
+
+def _few_words_warning() -> str:
+    """
+    The text of the warning about the number of words. The threshold is
+    read from settings.py (4.4) at the moment of the warning.
+    """
+    words = settings.PASSPHRASE_WARN_WORDS
+    return (f"the passphrase has fewer than {words} words "
+            f"({words} or more are recommended)")
+
+
+WARNING_FEW_WORDS = _few_words_warning()
 WARNING_NON_ASCII = ("the passphrase contains non-ASCII characters "
                       "(ASCII is recommended, so that the phrase does not "
                       "depend on keyboard layouts and Unicode forms)")
@@ -51,8 +66,8 @@ def check_passphrase_strength(passphrase: str) -> List[str]:
     Returns the list of the warning texts (empty when there is no warning).
     """
     warnings = []
-    if count_words(passphrase) < 6:
-        warnings.append(WARNING_FEW_WORDS)
+    if count_words(passphrase) < settings.PASSPHRASE_WARN_WORDS:
+        warnings.append(_few_words_warning())
     if any(ord(character) > 127 for character in passphrase):
         warnings.append(WARNING_NON_ASCII)
     if passphrase != passphrase.strip():
@@ -95,7 +110,7 @@ def get_passphrase(
     prompt: str = PROMPT_EXISTING,
     input_func: Optional[Callable[[str], str]] = None,
     confirm: bool = False,
-    min_length: int = MINIMUM_LENGTH,
+    min_length: Optional[int] = None,
 ) -> str:
     """
     Ask for the passphrase (3.5).
@@ -103,8 +118,12 @@ def get_passphrase(
     The passphrase is not normalized and not trimmed. A passphrase shorter
     than min_length is rejected and asked again; the two entries must match
     when confirm is true. The number of attempts is not limited.
+
+    Without min_length the hard minimum of settings.py is used (4.4).
     """
     prompt_func = input_func if input_func is not None else default_prompt
+    if min_length is None:
+        min_length = settings.PASSPHRASE_MIN_LENGTH
 
     while True:
         passphrase = _ask(prompt_func, prompt)

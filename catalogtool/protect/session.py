@@ -29,11 +29,10 @@ from ..commands import (
     show_command,
     validate_command,
 )
+from .. import settings
+from ..settings import SESSION_TIMEOUT_SECONDS
 from ..store import FolderStore, StoreError
 
-
-# The inactivity timeout of a session: 7 minutes (SPEC 3.10)
-SESSION_TIMEOUT_SECONDS = 420
 
 # The plain-folder warning line (SPEC 3.4)
 PLAINTEXT_WARNING = ("Warning: the catalog is stored in plaintext. "
@@ -228,7 +227,8 @@ class ShellSession:
         """Start the inactivity timer."""
         if self._timer is not None:
             self._timer.cancel()
-        self._timer = self._timer_factory(SESSION_TIMEOUT_SECONDS, self._on_timeout)
+        self._timer = self._timer_factory(settings.SESSION_TIMEOUT_SECONDS,
+                                         self._on_timeout)
         self._timer.start()
 
     def _on_timeout(self) -> None:
@@ -238,7 +238,7 @@ class ShellSession:
         catalog again (a new session).
         """
         self._error_func("The session expired after "
-                         f"{SESSION_TIMEOUT_SECONDS} seconds of inactivity. "
+                         f"{settings.SESSION_TIMEOUT_SECONDS} seconds of inactivity. "
                          "The catalog and the passphrase were dropped from memory.")
         self._close_catalog()
         if self._timer is not None:

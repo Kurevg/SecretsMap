@@ -16,14 +16,19 @@ The public parts:
   - audit_command(store, ...): the command itself
 """
 import argparse
+import datetime
 import sys
 from typing import (Any, Callable, Dict, List, NamedTuple, Optional,
-                    Sequence)
+                    Sequence, Tuple)
 
+from . import analytics
+from . import settings
 from .analytics import format_table
+from .graph import build_edges, cycle_groups, dependents
 from .model import (CRITICALITY_RANK, VAULT_RANK, effective_factor,
-                    effective_role, required_vault_for_criticality,
-                    vault_above_required, vault_below_required)
+                    effective_role, normalize_date,
+                    required_vault_for_criticality, vault_above_required,
+                    vault_below_required)
 from .records import load_yaml
 from .store import extract_id_from_filename, list_record_files
 
@@ -391,12 +396,234 @@ def check_a04(scope: AuditScope) -> List[Finding]:
     return findings
 
 
-# The checks of this step. The checks A05 to A08 are added by a later step.
+# =============================================================================
+# A05: a password label shared between records
+# =============================================================================
+
+def check_a05(scope: AuditScope) -> List[Finding]:
+    """
+    A05 (SPEC 4.8): the groups of `password` methods that have a `label`,
+    over the active records, by the value of the label.
+
+    A group with two or more distinct records is a finding: ALERT when any
+    record of the group is `critical`, otherwise WARNING. The labels of the
+    `sms` and `hardware_key` methods are not considered (a shared phone or
+    a shared key is expected).
+    """
+    groups: Dict[str, List[str]] = {}
+
+    for record_id in sorted(scope.active):
+        record = scope.active[record_id]
+        for section in SECTION_ORDER:
+            for method in methods_of(record, section):
+                if method.get("type") != "password":
+                    # Only the labels of the `password` methods count.
+                    continue
+                label = method.get("label")
+                if not isinstance(label, str) or not label:
+                    continue
+                record_ids = groups.setdefault(label, [])
+                if record_id not in record_ids:
+                    record_ids.append(record_id)
+
+    findings: List[Finding] = []
+    for label in sorted(groups):
+        record_ids = groups[label]
+        if len(record_ids) < 2:
+            # A label used by one record only is not shared.
+            continue
+        criticalities = [criticality_of(scope.active[record_id])
+                         for record_id in record_ids]
+        status = (STATUS_ALERT
+                  if "critical" in criticalities
+                  else STATUS_WARNING)
+        details = ", ".join(
+            f"{record_id} ({criticality or 'unknown'})"
+            for record_id, criticality in zip(record_ids, criticalities)
+        )
+        findings.append(Finding(
+            "A05", status,
+            f"label {label}: the same password is used by "
+            f"{len(record_ids)} records: {details}"))
+
+    return findings
+
+
+# =============================================================================
+# A06: an overdue rotation
+# =============================================================================
+
+def today() -> datetime.date:
+    """
+    The local date of today (SPEC 4.6). The clock helper of `analytics.py`
+    is used, so that it is replaceable in the tests.
+    """
+    return analytics.today()
+
+
+def _parse_rotation_date(value: Any) -> Optional[datetime.date]:
+    """
+    The date of a `rotated` field (None when it is not usable).
+    A date written without quotes comes from the YAML loader as a
+    `datetime.date`; a string is normalized first.
+    """
+    if isinstance(value, datetime.datetime):
+        if value.time() != datetime.time.min:
+            return None
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.date.fromisoformat(normalize_date(value.strip()))
+    except ValueError:
+        return None
+
+
+def check_a06(scope: AuditScope) -> List[Finding]:
+    """
+    A06 (SPEC 4.8): the methods that have a `storage`, a `rotation_days` and
+    a `rotated`, in the active records. `due = rotated + rotation_days days`;
+    the method is overdue when `due < today` (strict). The status of the
+    finding is WARNING. The methods without the rotation data are not
+    reported.
+    """
+    findings: List[Finding] = []
+    today_date = today()
+
+    for record_id in sorted(scope.active):
+        record = scope.active[record_id]
+        for section in SECTION_ORDER:
+            for index, method in enumerate(methods_of(record, section)):
+                if not isinstance(method.get("storage"), str):
+                    continue
+                rotation_days = method.get("rotation_days")
+                if isinstance(rotation_days, bool) or not isinstance(
+                        rotation_days, int) or rotation_days <= 0:
+                    continue
+                rotated = _parse_rotation_date(method.get("rotated"))
+                if rotated is None:
+                    continue
+                due = rotated + datetime.timedelta(days=rotation_days)
+                if not due < today_date:
+                    # The due day itself is not overdue (the comparison is
+                    # strict).
+                    continue
+                days_overdue = (today_date - due).days
+                findings.append(Finding(
+                    "A06", STATUS_WARNING,
+                    f"{record_id}: {section}[{index}] "
+                    f"{method.get('type') or ''} rotated "
+                    f"{rotated.isoformat()}, rotation_days "
+                    f"{rotation_days}, due {due.isoformat()}, "
+                    f"{days_overdue} days overdue"))
+
+    return findings
+
+
+# =============================================================================
+# A07: the cycles of the `via` graph
+# =============================================================================
+
+def _active_edges(scope: AuditScope) -> List[Tuple[str, str, int, str, str]]:
+    """
+    The edges of the `via` graph over the active readable records (SPEC 4.5).
+    The edges with an archived or unreadable end are ignored: they do not
+    have both ends in the node set.
+    """
+    return build_edges(scope.active)
+
+
+def check_a07(scope: AuditScope) -> List[Finding]:
+    """
+    A07 (SPEC 4.8): the cycles of the `via` graph over the active readable
+    records (`cycle_groups`, 4.5). Each group is one finding: ALERT when any
+    member is `critical`, otherwise WARNING.
+    """
+    nodes = sorted(scope.active)
+    edges = _active_edges(scope)
+    groups = cycle_groups(edges, nodes)
+
+    findings: List[Finding] = []
+    for group in groups:
+        members = set(group)
+        criticalities = [criticality_of(scope.active[member])
+                         for member in group]
+        status = (STATUS_ALERT
+                  if "critical" in criticalities
+                  else STATUS_WARNING)
+        # The edges inside the group (child, parent, method type, section).
+        inside = []
+        for child_id, section, index, method_type, parent_id in edges:
+            if child_id in members and parent_id in members:
+                inside.append(f"{child_id} -> {parent_id} "
+                              f"({method_type} in {section}[{index}])")
+        details = ", ".join(
+            f"{member} ({criticality or 'unknown'})"
+            for member, criticality in zip(group, criticalities)
+        )
+        text = (f"cycle of {len(group)} records: {details}")
+        if inside:
+            text += "; edges: " + ", ".join(inside)
+        findings.append(Finding("A07", status, text))
+
+    return findings
+
+
+# =============================================================================
+# A08: too many dependents
+# =============================================================================
+
+def check_a08(scope: AuditScope) -> List[Finding]:
+    """
+    A08 (SPEC 4.8): for every active record whose criticality has a limit
+    in `A08_MAX_DEPENDENTS` (4.4), the number of the active records that
+    depend on it directly or transitively (`dependents`, 4.5). A count
+    **greater than** the limit gives a WARNING.
+    """
+    nodes = sorted(scope.active)
+    edges = _active_edges(scope)
+    all_dependents = dependents(edges, nodes)
+
+    findings: List[Finding] = []
+    for record_id in nodes:
+        record = scope.active[record_id]
+        criticality = criticality_of(record)
+        if criticality is None:
+            continue
+        limit = settings.A08_MAX_DEPENDENTS.get(criticality)
+        if limit is None:
+            # No limit for this criticality.
+            continue
+        dependent_ids = all_dependents.get(record_id, [])
+        count = len(dependent_ids)
+        if count <= limit:
+            continue
+        breakdown = {"critical": 0, "useful": 0, "trivial": 0}
+        for dependent_id in dependent_ids:
+            dependent_criticality = criticality_of(scope.active[dependent_id])
+            if dependent_criticality in breakdown:
+                breakdown[dependent_criticality] += 1
+        findings.append(Finding(
+            "A08", STATUS_WARNING,
+            f"{record_id} ({criticality}): {count} dependents "
+            f"(limit {limit}): {breakdown['critical']} critical, "
+            f"{breakdown['useful']} useful, {breakdown['trivial']} trivial"))
+
+    return findings
+
+
+# The checks of this step.
 register_check("A01", "Critical record without recovery", check_a01)
 register_check("A02", "Critical record without a main second factor",
                check_a02)
 register_check("A03", "Criticality against storage", check_a03)
 register_check("A04", "Criticality against the via parents", check_a04)
+register_check("A05", "Password label shared between records", check_a05)
+register_check("A06", "Overdue rotation", check_a06)
+register_check("A07", "Dependency cycles", check_a07)
+register_check("A08", "Too many dependents", check_a08)
 
 
 # =============================================================================
@@ -594,6 +821,11 @@ __all__ = [
     "check_a02",
     "check_a03",
     "check_a04",
+    "check_a05",
+    "check_a06",
+    "check_a07",
+    "check_a08",
+    "today",
     "evaluate",
     "summary_line",
     "build_table_lines",

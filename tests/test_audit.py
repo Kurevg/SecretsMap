@@ -3,6 +3,7 @@
 Tests of the command `audit` (SPEC 4.8): the framework and the checks
 A01 to A04.
 """
+import datetime
 import io
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+from catalogtool import analytics, settings
 from catalogtool.audit import (ARCHIVED_NOTE, CHECKS, Finding, STATUS_ALERT,
                                STATUS_OK, STATUS_WARNING, UNREADABLE_NOTE,
                                audit_command, register_check,
@@ -720,6 +722,413 @@ class TestA04(AuditTestCase):
             recovery=[{"type": "sms", "label": "phone-main"}]))
         # A recovery method without a `via` gives no finding.
         self.assertEqual(self.a04()["status"], STATUS_OK)
+
+
+# =============================================================================
+# A05 (SPEC 4.8)
+# =============================================================================
+
+class TestA05(AuditTestCase):
+    """A05: a password label shared between records."""
+
+    def a05(self):
+        from catalogtool.audit import evaluate, load_scope
+        scope = load_scope(self.store)
+        return evaluate(scope)["A05"]
+
+    def test_a_shared_password_label_with_a_critical_record_is_an_alert(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault1",
+                           "label": "pw-a"}]))
+        self.write_record(make_record(
+            "b-c3d4", criticality="useful",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault2",
+                           "label": "pw-a"}]))
+        result = self.a05()
+        self.assertEqual(result["status"], STATUS_ALERT)
+        self.assertEqual(len(result["findings"]), 1)
+        text = result["findings"][0].text
+        self.assertIn("pw-a", text)
+        self.assertIn("a-a1b2", text)
+        self.assertIn("b-c3d4", text)
+
+    def test_a_shared_password_label_without_a_critical_record_is_a_warning(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="useful",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault2",
+                           "label": "pw-a"}]))
+        self.write_record(make_record(
+            "b-c3d4", criticality="trivial",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault3",
+                           "label": "pw-a"}]))
+        result = self.a05()
+        self.assertEqual(result["status"], STATUS_WARNING)
+        self.assertEqual(len(result["findings"]), 1)
+
+    def test_a_label_of_an_sms_method_is_ignored(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "sms", "factor": "second",
+                           "role": "main", "label": "phone-main"}]))
+        self.write_record(make_record(
+            "b-c3d4", criticality="critical",
+            auth_methods=[{"type": "sms", "factor": "second",
+                           "role": "main", "label": "phone-main"}]))
+        self.assertEqual(self.a05()["status"], STATUS_OK)
+
+    def test_a_label_of_a_hardware_key_method_is_ignored(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "hardware_key", "factor": "second",
+                           "role": "main", "label": "yubikey-main"}]))
+        self.write_record(make_record(
+            "b-c3d4", criticality="critical",
+            auth_methods=[{"type": "hardware_key", "factor": "second",
+                           "role": "main", "label": "yubikey-main"}]))
+        self.assertEqual(self.a05()["status"], STATUS_OK)
+
+    def test_one_record_with_the_label_twice_is_not_a_group(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault1",
+                           "label": "pw-a"},
+                          {"type": "password", "factor": "first",
+                           "role": "alternative", "storage": "vault1",
+                           "label": "pw-a"}]))
+        self.assertEqual(self.a05()["status"], STATUS_OK)
+        self.assertEqual(self.a05()["findings"], [])
+
+    def test_a_password_without_a_label_is_ignored(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault1"}]))
+        self.write_record(make_record(
+            "b-c3d4", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault1"}]))
+        self.assertEqual(self.a05()["status"], STATUS_OK)
+
+    def test_an_archived_record_is_ignored(self):
+        self.write_record(archived_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault1",
+                           "label": "pw-a"}]))
+        self.write_record(make_record(
+            "b-c3d4", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault1",
+                           "label": "pw-a"}]))
+        self.assertEqual(self.a05()["status"], STATUS_OK)
+
+
+# =============================================================================
+# A06 (SPEC 4.8)
+# =============================================================================
+
+class TestA06(AuditTestCase):
+    """A06: an overdue rotation."""
+
+    def setUp(self):
+        super().setUp()
+        # The clock of the tests: the 10th of March 2024.
+        self._original_today = analytics.today
+        analytics.today = lambda: datetime.date(2024, 3, 10)
+        self.addCleanup(self._restore_today)
+
+    def _restore_today(self):
+        analytics.today = self._original_today
+
+    def a06(self):
+        from catalogtool.audit import evaluate, load_scope
+        scope = load_scope(self.store)
+        return evaluate(scope)["A06"]
+
+    def test_a_method_overdue_is_a_warning(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault1",
+                           "rotation_days": 30, "rotated": "2024-01-01"}]))
+        result = self.a06()
+        self.assertEqual(result["status"], STATUS_WARNING)
+        self.assertEqual(len(result["findings"]), 1)
+        text = result["findings"][0].text
+        self.assertIn("a-a1b2", text)
+        self.assertIn("2024-01-01", text)
+        self.assertIn("30", text)
+        self.assertIn("2024-01-31", text)
+
+    def test_a_method_on_the_due_day_is_not_overdue(self):
+        # due = 2024-01-01 + 30 days = 2024-01-31; today is 2024-03-10, so
+        # the due day itself is the 31st of January.
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault1",
+                           "rotation_days": 30, "rotated": "2024-01-01"}]))
+        analytics.today = lambda: datetime.date(2024, 1, 31)
+        result = self.a06()
+        self.assertEqual(result["status"], STATUS_OK)
+        self.assertEqual(result["findings"], [])
+
+    def test_a_method_the_day_after_the_due_day_is_overdue(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault1",
+                           "rotation_days": 30, "rotated": "2024-01-01"}]))
+        analytics.today = lambda: datetime.date(2024, 2, 1)
+        result = self.a06()
+        self.assertEqual(result["status"], STATUS_WARNING)
+        self.assertIn("1 days overdue", result["findings"][0].text)
+
+    def test_a_method_without_the_rotation_data_is_ignored(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault1"}]))
+        self.assertEqual(self.a06()["status"], STATUS_OK)
+
+    def test_a_method_without_a_storage_is_ignored(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main",
+                           "rotation_days": 30, "rotated": "2024-01-01"}]))
+        self.assertEqual(self.a06()["status"], STATUS_OK)
+
+    def test_an_archived_record_is_ignored(self):
+        self.write_record(archived_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "password", "factor": "first",
+                           "role": "main", "storage": "vault1",
+                           "rotation_days": 30, "rotated": "2024-01-01"}]))
+        self.assertEqual(self.a06()["status"], STATUS_OK)
+
+    def test_the_method_of_the_recovery_section_is_checked(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            recovery=[{"type": "recovery_codes", "storage": "vault1",
+                       "rotation_days": 30, "rotated": "2024-01-01"}]))
+        result = self.a06()
+        self.assertEqual(result["status"], STATUS_WARNING)
+        self.assertIn("recovery[0]", result["findings"][0].text)
+
+
+# =============================================================================
+# A07 (SPEC 4.8)
+# =============================================================================
+
+class TestA07(AuditTestCase):
+    """A07: the cycles of the `via` graph."""
+
+    def a07(self):
+        from catalogtool.audit import evaluate, load_scope
+        scope = load_scope(self.store)
+        return evaluate(scope)["A07"]
+
+    def write_ring(self, size, criticality="useful"):
+        """Write a ring of `size` records (each depends on the next one)."""
+        ids = [f"rec-{index}-a1b2" for index in range(size)]
+        for position, record_id in enumerate(ids):
+            parent = ids[(position + 1) % size]
+            self.write_record(make_record(
+                record_id, criticality=criticality,
+                auth_methods=[{"type": "sso", "factor": "first",
+                               "role": "main", "via": parent}]))
+
+    def test_a_ring_of_five_is_one_finding(self):
+        self.write_ring(5)
+        result = self.a07()
+        self.assertEqual(len(result["findings"]), 1)
+        self.assertEqual(result["status"], STATUS_WARNING)
+        text = result["findings"][0].text
+        for index in range(5):
+            self.assertIn(f"rec-{index}-a1b2", text)
+
+    def test_a_three_cycle_with_a_critical_member_is_an_alert(self):
+        ids = ["rec-0-a1b2", "rec-1-b2c3", "rec-2-c3d4"]
+        criticalities = ["useful", "critical", "trivial"]
+        for position, record_id in enumerate(ids):
+            parent = ids[(position + 1) % 3]
+            self.write_record(make_record(
+                record_id, criticality=criticalities[position],
+                auth_methods=[{"type": "sso", "factor": "first",
+                               "role": "main", "via": parent}]))
+        result = self.a07()
+        self.assertEqual(len(result["findings"]), 1)
+        self.assertEqual(result["status"], STATUS_ALERT)
+
+    def test_a_two_cycle_without_a_critical_member_is_a_warning(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="useful",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "b-b2c3"}]))
+        self.write_record(make_record(
+            "b-b2c3", criticality="trivial",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "a-a1b2"}]))
+        result = self.a07()
+        self.assertEqual(len(result["findings"]), 1)
+        self.assertEqual(result["status"], STATUS_WARNING)
+        self.assertIn("a-a1b2", result["findings"][0].text)
+        self.assertIn("b-b2c3", result["findings"][0].text)
+
+    def test_an_edge_to_an_archived_record_is_ignored(self):
+        # The archived record closes the ring, but it is not a node of the
+        # graph of the active records, so there is no cycle.
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "arch-b2c3"}]))
+        self.write_record(archived_record(
+            "arch-b2c3", criticality="trivial",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "a-a1b2"}]))
+        self.assertEqual(self.a07()["status"], STATUS_OK)
+
+    def test_a_tree_has_no_cycle(self):
+        self.write_record(make_record(
+            "parent-a1b2", criticality="critical",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "root-b2c3"}]))
+        self.write_record(make_record(
+            "root-b2c3", criticality="critical"))
+        self.assertEqual(self.a07()["status"], STATUS_OK)
+
+    def test_the_edges_of_the_group_are_shown(self):
+        self.write_record(make_record(
+            "a-a1b2", criticality="critical",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "b-b2c3"}]))
+        self.write_record(make_record(
+            "b-b2c3", criticality="trivial",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "a-a1b2"}]))
+        text = self.a07()["findings"][0].text
+        self.assertIn("auth_methods[0]", text)
+        self.assertIn("sso", text)
+
+
+# =============================================================================
+# A08 (SPEC 4.8)
+# =============================================================================
+
+class TestA08(AuditTestCase):
+    """A08: too many dependents."""
+
+    def setUp(self):
+        super().setUp()
+        self._original_limits = settings.A08_MAX_DEPENDENTS
+        settings.A08_MAX_DEPENDENTS = dict(self._original_limits)
+        self.addCleanup(self._restore_limits)
+
+    def _restore_limits(self):
+        settings.A08_MAX_DEPENDENTS = self._original_limits
+
+    def a08(self):
+        from catalogtool.audit import evaluate, load_scope
+        scope = load_scope(self.store)
+        return evaluate(scope)["A08"]
+
+    def write_anchor(self, record_id, criticality="critical", count=0,
+                     child_criticality="trivial"):
+        """Write an anchor record and `count` records that depend on it."""
+        self.write_record(make_record(record_id, criticality=criticality))
+        for index in range(count):
+            self.write_record(make_record(
+                f"child-{index}-b2c3", criticality=child_criticality,
+                auth_methods=[{"type": "sso", "factor": "first",
+                               "role": "main", "via": record_id}]))
+
+    def test_a_critical_record_at_the_limit_has_no_finding(self):
+        self.write_anchor("anchor-a1b2", criticality="critical", count=10)
+        self.assertEqual(self.a08()["status"], STATUS_OK)
+
+    def test_a_critical_record_over_the_limit_is_a_warning(self):
+        self.write_anchor("anchor-a1b2", criticality="critical", count=11)
+        result = self.a08()
+        self.assertEqual(result["status"], STATUS_WARNING)
+        self.assertEqual(len(result["findings"]), 1)
+        text = result["findings"][0].text
+        self.assertIn("anchor-a1b2", text)
+        self.assertIn("11", text)
+        self.assertIn("10", text)
+
+    def test_a_useful_record_at_the_limit_has_no_finding(self):
+        self.write_anchor("anchor-a1b2", criticality="useful", count=20)
+        self.assertEqual(self.a08()["status"], STATUS_OK)
+
+    def test_a_useful_record_over_the_limit_is_a_warning(self):
+        self.write_anchor("anchor-a1b2", criticality="useful", count=21)
+        self.assertEqual(self.a08()["status"], STATUS_WARNING)
+
+    def test_a_trivial_record_has_no_limit(self):
+        self.write_anchor("anchor-a1b2", criticality="trivial", count=30)
+        self.assertEqual(self.a08()["status"], STATUS_OK)
+
+    def test_the_breakdown_of_the_dependents_is_shown(self):
+        self.write_record(make_record("anchor-a1b2", criticality="critical"))
+        self.write_record(make_record(
+            "child-0-b2c3", criticality="critical",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "anchor-a1b2"}]))
+        self.write_record(make_record(
+            "child-1-b2c3", criticality="useful",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "anchor-a1b2"}]))
+        self.write_record(make_record(
+            "child-2-b2c3", criticality="trivial",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "anchor-a1b2"}]))
+        settings.A08_MAX_DEPENDENTS = {"critical": 2, "useful": 20,
+                                       "trivial": None}
+        result = self.a08()
+        self.assertEqual(result["status"], STATUS_WARNING)
+        self.assertIn("1 critical, 1 useful, 1 trivial",
+                      result["findings"][0].text)
+
+    def test_the_transitive_dependents_are_counted_once(self):
+        self.write_record(make_record("anchor-a1b2", criticality="critical"))
+        self.write_record(make_record(
+            "middle-b2c3", criticality="trivial",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "anchor-a1b2"}]))
+        self.write_record(make_record(
+            "leaf-c3d4", criticality="trivial",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "middle-b2c3"}]))
+        settings.A08_MAX_DEPENDENTS = {"critical": 1, "useful": 20,
+                                       "trivial": None}
+        result = self.a08()
+        self.assertEqual(len(result["findings"]), 1)
+        self.assertIn("2 dependents", result["findings"][0].text)
+
+    def test_an_archived_dependent_is_not_counted(self):
+        self.write_record(make_record("anchor-a1b2", criticality="critical"))
+        self.write_record(archived_record(
+            "child-0-b2c3", criticality="trivial",
+            auth_methods=[{"type": "sso", "factor": "first", "role": "main",
+                           "via": "anchor-a1b2"}]))
+        settings.A08_MAX_DEPENDENTS = {"critical": 1, "useful": 20,
+                                       "trivial": None}
+        self.assertEqual(self.a08()["status"], STATUS_OK)
+
+    def test_a_substituted_settings_value_changes_the_result(self):
+        self.write_anchor("anchor-a1b2", criticality="critical", count=3)
+        # The default limit of a critical record is 10: no finding.
+        self.assertEqual(self.a08()["status"], STATUS_OK)
+        settings.A08_MAX_DEPENDENTS = {"critical": 2, "useful": 20,
+                                       "trivial": None}
+        self.assertEqual(self.a08()["status"], STATUS_WARNING)
 
 
 # =============================================================================

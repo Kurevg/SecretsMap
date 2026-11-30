@@ -46,6 +46,7 @@ from .. import settings
 from ..settings import SESSION_TIMEOUT_SECONDS
 from ..store import FolderStore, StoreError
 from ..analytics import report_session_handler
+from ..audit import audit_session_handler
 
 
 # The plain-folder warning line (SPEC 3.4)
@@ -205,6 +206,7 @@ register_command("delete", _handle_delete)
 register_command("change-passphrase", _handle_change_passphrase)
 register_command("decrypt-catalog", _handle_decrypt_catalog)
 register_command("report", report_session_handler)
+register_command("audit", audit_session_handler)
 
 
 class SessionTimer:

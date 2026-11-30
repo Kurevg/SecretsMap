@@ -9,6 +9,7 @@ command-line syntax of 2.7 (3.10).
 import argparse
 
 from .analytics import add_report_arguments
+from .audit import add_audit_arguments
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -134,6 +135,12 @@ def create_parser() -> argparse.ArgumentParser:
         "report",
         help="Show a report about the catalog (read-only)")
     add_report_arguments(report_parser)
+    
+    # audit (SPEC 4.8)
+    audit_parser = subparsers.add_parser(
+        "audit",
+        help="Audit the catalog against the security checks (read-only)")
+    add_audit_arguments(audit_parser)
     
     return parser
 

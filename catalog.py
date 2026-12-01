@@ -18,6 +18,7 @@ from catalogtool.commands import (
 from catalogtool.cli import create_parser
 from catalogtool.analytics import report_command
 from catalogtool.audit import audit_command
+from catalogtool.export_graph import export_graph_command
 from catalogtool.store import open_store, StoreError
 from catalogtool.protect.session import run_shell, PLAINTEXT_WARNING
 from catalogtool.protect.ops import (
@@ -65,6 +66,15 @@ def main() -> int:
     # The plain-folder mode prints one warning line at every run (SPEC 3.4)
     if catalog_path.is_dir():
         print(PLAINTEXT_WARNING)
+    
+    # export-graph opens the catalog itself: the cheap checks of 4.10 come
+    # before the passphrase is asked.
+    if args.command == "export-graph":
+        return export_graph_command(
+            Path(args.dst_dir),
+            catalog_path=catalog_path,
+            no_input=args.no_input,
+        )
     
     # Open the store (the mode is chosen by the type of the path, SPEC 3.4)
     try:

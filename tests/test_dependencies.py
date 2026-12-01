@@ -179,10 +179,12 @@ class TestShowAndEditUseStoreOnly(unittest.TestCase):
         Only store.py and the package protect/ write, replace or delete the
         files of the catalog (3.7: the difference between the modes lies
         entirely inside the storage layer).
+        The exception is export_graph.py: it writes only below DST_DIR,
+        never a file of the catalog (4.3).
         """
         write_calls = {"replace", "unlink", "write_text", "write_bytes",
                        "remove", "rename", "mkdir", "makedirs"}
-        allowed = {"store.py", "encrypted_store.py", "ops.py"}
+        allowed = {"store.py", "encrypted_store.py", "ops.py", "export_graph.py"}
         for path in SOURCE_FILES:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
@@ -197,10 +199,13 @@ class TestShowAndEditUseStoreOnly(unittest.TestCase):
         The exceptions are the .env file of the configuration (config.py, not
         a file of the catalog) and the scan of the directory for the warning
         W03 (validate.py and delete_command of commands.py, both pre-existing).
+        The file export_graph.py is also an exception: it opens the files it
+        writes below DST_DIR, but it reads the catalog only through the
+        store (4.3).
         """
         readers = {"scandir", "listdir", "iterdir"}
         allowed_readers = ("store.py", "validate.py", "commands.py",
-                           "encrypted_store.py", "ops.py")
+                           "encrypted_store.py", "ops.py", "export_graph.py")
         for path in SOURCE_FILES:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
@@ -209,7 +214,7 @@ class TestShowAndEditUseStoreOnly(unittest.TestCase):
                         with self.subTest(file=path.name):
                             self.assertIn(path.name, ("store.py", "config.py",
                                                       "encrypted_store.py",
-                                                      "ops.py"))
+                                                      "ops.py", "export_graph.py"))
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                     if node.func.attr in readers:
                         with self.subTest(file=path.name, call=node.func.attr):

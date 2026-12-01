@@ -47,6 +47,7 @@ from ..settings import SESSION_TIMEOUT_SECONDS
 from ..store import FolderStore, StoreError
 from ..analytics import report_session_handler
 from ..audit import audit_session_handler
+from ..export_graph import export_graph_session_handler
 
 
 # The plain-folder warning line (SPEC 3.4)
@@ -207,6 +208,7 @@ register_command("change-passphrase", _handle_change_passphrase)
 register_command("decrypt-catalog", _handle_decrypt_catalog)
 register_command("report", report_session_handler)
 register_command("audit", audit_session_handler)
+register_command("export-graph", export_graph_session_handler)
 
 
 class SessionTimer:
@@ -697,6 +699,14 @@ class ShellSession:
     def output(self, message: str) -> None:
         """Print a line of the session."""
         self._output_func(message)
+
+    def ask_line(self, prompt: str) -> str:
+        """
+        Ask a line of the session (the source of the input of the session).
+        The command `export-graph` asks the word `export` this way in the
+        plain-folder mode (4.12).
+        """
+        return self._input_func(prompt)
 
     def confirm_passphrase(self) -> bool:
         """

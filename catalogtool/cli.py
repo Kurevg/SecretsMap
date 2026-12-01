@@ -10,6 +10,7 @@ import argparse
 
 from .analytics import add_report_arguments
 from .audit import add_audit_arguments
+from .export_graph import add_export_arguments
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -141,6 +142,12 @@ def create_parser() -> argparse.ArgumentParser:
         "audit",
         help="Audit the catalog against the security checks (read-only)")
     add_audit_arguments(audit_parser)
+    
+    # export-graph (SPEC 4.10)
+    export_parser = subparsers.add_parser(
+        "export-graph",
+        help="Export the dependency graph as Markdown files for Obsidian")
+    add_export_arguments(export_parser)
     
     return parser
 

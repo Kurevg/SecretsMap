@@ -18,7 +18,10 @@ from catalogtool.commands import (
 from catalogtool.cli import create_parser
 from catalogtool.analytics import report_command
 from catalogtool.audit import audit_command
-from catalogtool.export_graph import export_graph_command
+from catalogtool.export_graph import (
+    clean_export_command,
+    export_graph_command,
+)
 from catalogtool.store import open_store, StoreError
 from catalogtool.protect.session import run_shell, PLAINTEXT_WARNING
 from catalogtool.protect.ops import (
@@ -44,7 +47,17 @@ def main() -> int:
     # The commands that take their own paths do not use the catalog path
     if args.command in ("encrypt-catalog", "decrypt-catalog"):
         return _run_protect_command(args)
-    
+
+    # export-graph --clean opens no catalog and asks for no passphrase
+    # (4.11): it does not need the catalog path at all, so it goes before
+    # the resolution of the catalog path.
+    if args.command == "export-graph" and getattr(args, "clean", False):
+        return clean_export_command(
+            Path(args.dst_dir),
+            no_input=args.no_input,
+            yes=getattr(args, "yes", False),
+        )
+
     # Resolve catalog path
     try:
         catalog_path = get_catalog_path(args.catalog, Path(__file__).parent)

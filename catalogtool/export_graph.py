@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """
-The command `export-graph` (SPEC 4.10).
+The commands `export-graph` and `export-graph --clean` (SPEC 4.10, 4.11).
 
 The module has two layers:
 
@@ -9,14 +9,18 @@ The module has two layers:
   file of the export. It touches no file of the disk and no record but
   the ones it is given.
 - `export_graph_command` writes those files into
-  `DST_DIR/<EXPORT_DIR_NAME>` (the name is in settings.py, 4.4).
+  `DST_DIR/<EXPORT_DIR_NAME>` (the name is in settings.py, 4.4), and
+  `clean_export_command` removes that folder again.
 
 The exported files hold the IDs, the tag of the criticality and the
 links of the graph. They hold no title, no note, no label, no storage
 and no secret (4.13). The catalog files are read through the store only
-and the export writes below DST_DIR only (4.3).
+and the export writes below DST_DIR only (4.3). The clean command opens
+no catalog and asks for no passphrase (4.11).
 """
+import os
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -52,6 +56,37 @@ MESSAGE_CANCELLED = "The export was cancelled: nothing was written."
 
 # The criticalities that have a tag of their own (4.10)
 TAGGED_CRITICALITIES = ("critical", "useful", "trivial")
+
+# --- the clean command (SPEC 4.11) ------------------------------------------
+
+# The prompt of the confirmation of the clean command
+PROMPT_DELETE = "Delete? [y/N] "
+
+# The warning of 4.11, step 2: the overwriting is best-effort
+WARNING_CLEAN = (
+    "Warning: the overwriting of the files is best-effort: it is not "
+    "guaranteed on SSD and flash storage and on journaling or "
+    "copy-on-write file systems. The traces in the cache of Obsidian and "
+    "in the synchronization tools are not touched."
+)
+
+# The message of the refusal of a folder that is not an export folder
+MESSAGE_NOT_EXPORT_FOLDER = (
+    "This is not an export folder (the marker file "
+    f"'{EXPORT_MARKER_NAME}' is missing). Delete it manually."
+)
+
+# The message of the refusal of a symbolic link
+MESSAGE_SYMBOLIC_LINK = (
+    "The path is a symbolic link: refusing to delete it. Delete it "
+    "manually."
+)
+
+# The message of the cancelled clean
+MESSAGE_CANCELLED_CLEAN = "Nothing was deleted."
+
+# The size of the chunks of the random data (4.11, step 4)
+SHRED_CHUNK_SIZE = 64 * 1024
 
 
 # =============================================================================
@@ -367,6 +402,300 @@ def export_graph_command(
             opened.close()
 
 
+# =============================================================================
+# The removal of the export folder (SPEC 4.11)
+# =============================================================================
+
+def _random_name() -> str:
+    """A random name for a file or a folder (the same folder)."""
+    return uuid.uuid4().hex
+
+
+def shred_file(path: Path) -> List[Tuple[str, str]]:
+    """
+    Overwrite, rename and delete one regular file (SPEC 4.11, step 4).
+
+    The whole length of the file is overwritten with random bytes
+    (`os.urandom`, in chunks), the file is flushed and `fsync`ed (when
+    the file system does not support it, the step is skipped), then it is
+    renamed to a random name in the same folder and deleted.
+
+    The errors are not caught here: the caller collects them (an error on
+    one file does not stop the rest).
+    """
+    size = os.path.getsize(path)
+    with open(path, "r+b") as handle:
+        remaining = size
+        while remaining > 0:
+            chunk = os.urandom(min(SHRED_CHUNK_SIZE, remaining))
+            handle.write(chunk)
+            remaining -= len(chunk)
+        handle.flush()
+        try:
+            os.fsync(handle.fileno())
+        except (OSError, ValueError, AttributeError):
+            # The file system does not support fsync: the step is skipped
+            pass
+    renamed = path.parent / _random_name()
+    os.rename(path, renamed)
+    os.remove(renamed)
+    return []
+
+
+def _remove_link(path: Path) -> None:
+    """
+    Delete a symbolic link without following it (SPEC 4.11, step 4).
+
+    On some systems a link to a folder cannot be removed with
+    `os.remove`; then `os.rmdir` is tried.
+    """
+    try:
+        os.remove(path)
+    except OSError:
+        os.rmdir(path)
+
+
+def _shred_contents(folder: Path, failures: List[Tuple[str, str]]) -> None:
+    """
+    Wipe the content of one folder: the files are shredded, the symbolic
+    links are deleted and the subfolders are wiped bottom-up.
+
+    The errors are collected in `failures` and do not stop the rest.
+    """
+    try:
+        with os.scandir(folder) as scanner:
+            entries = sorted(scanner, key=lambda entry: entry.name)
+    except OSError as error:
+        failures.append((str(folder), str(error)))
+        return
+
+    subfolders: List[Path] = []
+    for entry in entries:
+        path = Path(entry.path)
+        try:
+            if entry.is_symlink():
+                # A symbolic link is deleted without being followed.
+                _remove_link(path)
+            elif entry.is_dir(follow_symlinks=False):
+                subfolders.append(path)
+            else:
+                shred_file(path)
+        except Exception as error:  # noqa: BLE001 - one file does not stop the rest
+            failures.append((str(path), str(error)))
+
+    # The folders are removed bottom-up: the deepest ones go first.
+    for subfolder in subfolders:
+        _shred_contents(subfolder, failures)
+        if not _folder_is_empty(subfolder):
+            # A file of the folder could not be processed: the folder
+            # stays, so that the file can be seen and removed by hand.
+            failures.append((str(subfolder),
+                             "the folder still holds files that could not "
+                             "be processed"))
+            continue
+        renamed = subfolder.parent / _random_name()
+        try:
+            os.rename(subfolder, renamed)
+        except Exception as error:  # noqa: BLE001
+            failures.append((str(subfolder), str(error)))
+            continue
+        try:
+            os.rmdir(renamed)
+        except Exception as error:  # noqa: BLE001
+            failures.append((str(renamed), str(error)))
+
+
+def _folder_is_empty(folder: Path) -> bool:
+    """True when the folder holds no entry at all."""
+    try:
+        return not os.listdir(folder)
+    except OSError:
+        return False
+
+
+def shred_folder(folder: Path) -> List[Tuple[str, str]]:
+    """
+    Wipe and remove a folder tree (SPEC 4.11, step 4).
+
+    Every regular file is overwritten, renamed and deleted, the symbolic
+    links are deleted without being followed, the folders are renamed to
+    random names and removed bottom-up and the target folder goes last.
+
+    An error on one file does not stop the rest: the errors are collected
+    and returned as a list of (path, message) pairs.
+    """
+    failures: List[Tuple[str, str]] = []
+    _shred_contents(folder, failures)
+
+    # The target folder goes last.
+    if not _folder_is_empty(folder):
+        # A file of the folder could not be processed: the folder stays.
+        failures.append((str(folder),
+                         "the folder still holds files that could not be "
+                         "processed"))
+        return failures
+    renamed = folder.parent / _random_name()
+    try:
+        os.rename(folder, renamed)
+    except Exception as error:  # noqa: BLE001
+        failures.append((str(folder), str(error)))
+        return failures
+    try:
+        os.rmdir(renamed)
+    except Exception as error:  # noqa: BLE001
+        failures.append((str(renamed), str(error)))
+    return failures
+
+
+def count_export_files(folder: Path) -> Tuple[int, int]:
+    """
+    Count the files of the export folder (SPEC 4.11, step 2).
+
+    Returns the number of the `.md` files and the number of the other
+    files. The marker file is not counted.
+    """
+    md_files = 0
+    other_files = 0
+    stack: List[Path] = [folder]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as scanner:
+                entries = list(scanner)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                is_folder = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                is_folder = False
+            if is_folder:
+                stack.append(Path(entry.path))
+                continue
+            if entry.name == EXPORT_MARKER_NAME:
+                # The marker file is not counted.
+                continue
+            if entry.name.endswith(".md"):
+                md_files += 1
+            else:
+                other_files += 1
+    return md_files, other_files
+
+
+def check_clean_target(dst_dir: Path) -> Optional[str]:
+    """
+    The cheap checks of 4.11, step 1.
+
+    The folder `DST_DIR/<EXPORT_DIR_NAME>` must exist, must not be a
+    symbolic link and must hold the marker file. Nothing else of
+    `DST_DIR` is looked at.
+
+    Returns the message of the refusal, or None when everything is fine.
+    """
+    target = dst_dir / EXPORT_DIR_NAME
+    if target.is_symlink():
+        return MESSAGE_SYMBOLIC_LINK
+    if not target.exists():
+        return f"The export folder does not exist: {target}"
+    if not target.is_dir():
+        return f"The export path is not a directory: {target}"
+    if not (target / EXPORT_MARKER_NAME).is_file():
+        return MESSAGE_NOT_EXPORT_FOLDER
+    return None
+
+
+def confirm_delete(input_func=None, writer=None) -> bool:
+    """
+    Ask the question "Delete? [y/N]" (SPEC 4.11, step 3).
+
+    Only "y" and "yes" mean yes; everything else (an empty answer
+    included) means no. Without a terminal the answer is no. The prompt
+    is printed, so that the question is in the output of the command.
+    """
+    if input_func is None:
+        if not _terminal_available():
+            print("No terminal available for the confirmation.", file=sys.stderr)
+            return False
+        input_func = input
+    if writer is not None:
+        writer(PROMPT_DELETE)
+    try:
+        response = input_func(PROMPT_DELETE)
+    except (EOFError, KeyboardInterrupt):
+        print("No terminal available for the confirmation.", file=sys.stderr)
+        return False
+    if response is None:
+        return False
+    return response.strip().lower() in ("y", "yes")
+
+
+def clean_export_command(
+    dst_dir,
+    no_input: bool = False,
+    yes: bool = False,
+    input_func=None,
+    output=None,
+    error=None,
+) -> int:
+    """
+    The command `export-graph --clean DST_DIR` (SPEC 4.11).
+
+    It removes the folder `DST_DIR/<EXPORT_DIR_NAME>` and nothing else.
+    It opens no catalog and asks for no passphrase.
+
+    The order is the one of 4.11: the cheap checks, the summary, the
+    warning of the best-effort overwriting, the question "Delete? [y/N]"
+    (under `--no-input` the flag `--yes` is required), then the removal
+    of the folder.
+
+    Returns the exit code: 0 when the folder is gone, 1 when it stays
+    (a refusal, a cancellation or a file that could not be processed).
+    """
+    dst_dir = Path(dst_dir)
+    writer = output or print
+    error_writer = error or (lambda message: print(message, file=sys.stderr))
+
+    # 1. The cheap checks.
+    problem = check_clean_target(dst_dir)
+    if problem is not None:
+        error_writer(problem)
+        return 1
+
+    target = dst_dir / EXPORT_DIR_NAME
+
+    # 2. The summary and the warning of the best-effort overwriting.
+    md_files, other_files = count_export_files(target)
+    writer(f"{md_files} md files, {other_files} other files")
+    writer(WARNING_CLEAN)
+
+    # 3. The question.
+    if no_input:
+        if not yes:
+            error_writer("The flag --yes is required with --no-input.")
+            return 1
+        confirmed = True
+    elif yes:
+        # The flag --yes confirms the deletion without the question.
+        confirmed = True
+    else:
+        confirmed = confirm_delete(input_func, writer)
+    if not confirmed:
+        error_writer(MESSAGE_CANCELLED_CLEAN)
+        return 1
+
+    # 4. The removal of the folder.
+    failures = shred_folder(target)
+    if failures:
+        error_writer("The following files could not be processed:")
+        for path, message in failures:
+            error_writer(f"  {path}: {message}")
+        error_writer(f"The folder was not removed completely: {target}")
+        return 1
+
+    writer(f"The export folder was removed: {target}")
+    return 0
+
+
 def export_graph_session_handler(session, args) -> int:
     """
     The handler of the command `export-graph` in the shell session
@@ -376,8 +705,21 @@ def export_graph_session_handler(session, args) -> int:
     passphrase replaces the confirmation word (no word is asked); in the
     plain-folder mode there is no passphrase question and the word
     `export` is asked. The warning is printed in both cases.
+
+    The form `--clean` opens no catalog and asks for no passphrase (the
+    repeated passphrase is not asked either, 4.11).
     """
     dst_dir = Path(getattr(args, "dst_dir", ""))
+
+    if getattr(args, "clean", False):
+        return clean_export_command(
+            dst_dir,
+            no_input=getattr(args, "no_input", False),
+            yes=getattr(args, "yes", False),
+            input_func=lambda prompt: session.ask_line(""),
+            output=session.output,
+            error=session.error,
+        )
 
     problem = check_export_target(dst_dir)
     if problem is not None:
@@ -404,9 +746,18 @@ def add_export_arguments(parser) -> None:
     """
     Add the arguments of the command `export-graph` to the parser
     (SPEC 4.10): `export-graph DST_DIR`. There is no default path.
+
+    The option `--clean` (4.11) removes the export folder instead of
+    writing it, and the option `--yes` confirms the removal under
+    `--no-input`.
     """
     parser.add_argument("dst_dir", metavar="DST_DIR",
                         help="The existing folder to write the export into")
+    parser.add_argument("--clean", action="store_true",
+                        help="Remove the export folder instead of writing it")
+    parser.add_argument("--yes", action="store_true",
+                        help="Confirm the removal of the export folder "
+                             "(required with --no-input)")
 
 
 __all__ = [
@@ -414,10 +765,21 @@ __all__ = [
     "PROMPT_EXPORT",
     "WARNING_EXPORT",
     "MESSAGE_CANCELLED",
+    "PROMPT_DELETE",
+    "WARNING_CLEAN",
+    "MESSAGE_NOT_EXPORT_FOLDER",
+    "MESSAGE_SYMBOLIC_LINK",
+    "MESSAGE_CANCELLED_CLEAN",
     "build_graph_files",
     "load_graph_records",
     "confirm_export",
     "check_export_target",
+    "shred_file",
+    "shred_folder",
+    "count_export_files",
+    "check_clean_target",
+    "confirm_delete",
+    "clean_export_command",
     "export_graph_command",
     "export_graph_session_handler",
     "add_export_arguments",
